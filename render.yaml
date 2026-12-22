@@ -1,0 +1,58 @@
+# Render blueprint for the CareSync API.
+#
+# Secrets are never committed: every sensitive variable uses `sync: false` and
+# must be entered in the Render dashboard (or a secret group) before deploy.
+# The Client (Vercel) origin must be present in CORS_ORIGINS.
+services:
+  - type: web
+    name: caresync-server
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Render terminates TLS in front of the service.
+      - key: TRUST_PROXY_HOPS
+        value: 1
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: AUTH_COOKIE_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: AUTH_COOKIE_DOMAIN
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_ID
+        sync: false
+      - key: GOOGLE_OAUTH_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_OAUTH_REDIRECT_URI
+        sync: false
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_PUBLISHABLE_KEY
+        sync: false
+      - key: STRIPE_CHECKOUT_SUCCESS_URL
+        sync: false
+      - key: STRIPE_CHECKOUT_CANCEL_URL
+        sync: false
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_MODEL
+        sync: false
+      - key: AI_BASE_URL
+        sync: false
+      - key: AI_REQUEST_TIMEOUT_MS
+        sync: false
+      - key: IMGBB_API_KEY
+        sync: false
+      - key: IMGBB_UPLOAD_URL
+        sync: false
