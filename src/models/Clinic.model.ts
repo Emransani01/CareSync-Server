@@ -1,5 +1,10 @@
 import { Schema, Types, type HydratedDocument } from "mongoose";
 
+import {
+  districtBelongsToDivision,
+  DIVISION_SLUGS,
+  isDistrictSlug,
+} from "../locations/bangladeshLocations.js";
 import { COLLECTION_NAMES } from "./shared/collectionNames.js";
 import {
   VERIFICATION_STATUSES,
@@ -36,6 +41,14 @@ export interface ClinicFields {
   description?: string;
   address: string;
   city: string;
+  /**
+   * Structured Bangladesh location, stored as canonical slugs from
+   * `src/locations/bangladeshLocations.ts`. Optional for backward
+   * compatibility with legacy clinics that only have free-text `city`.
+   * `division` and `district` must be provided together.
+   */
+  division?: string;
+  district?: string;
   location: ClinicLocation;
   imageUrl?: string;
   imagePublicId?: string;
@@ -145,6 +158,26 @@ const clinicSchema = new Schema<ClinicFields>(
       trim: true,
       maxlength: CLINIC_CITY_MAX_LENGTH,
     },
+    // Optional structured location. Legacy records without these fields stay
+    // valid; no value is ever guessed from `city`.
+    division: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      enum: {
+        values: [...DIVISION_SLUGS],
+        message: "division must be a supported Bangladesh division",
+      },
+    },
+    district: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      validate: {
+        validator: (value: string) => isDistrictSlug(value),
+        message: "district must be a supported Bangladesh district",
+      },
+    },
     location: {
       type: clinicLocationSchema,
       required: true,
@@ -195,6 +228,27 @@ const clinicSchema = new Schema<ClinicFields>(
 );
 
 clinicSchema.pre("validate", function () {
+  const hasDivision = this.division !== undefined;
+  const hasDistrict = this.district !== undefined;
+  if (hasDivision !== hasDistrict) {
+    this.invalidate(
+      "division",
+      "division and district must be provided together",
+    );
+    this.invalidate(
+      "district",
+      "division and district must be provided together",
+    );
+  } else if (
+    hasDivision &&
+    hasDistrict &&
+    this.division &&
+    this.district &&
+    !districtBelongsToDivision(this.district, this.division)
+  ) {
+    this.invalidate("district", "district must belong to the selected division");
+  }
+
   if (this.verificationStatus === "verified") {
     if (!this.verifiedAt) {
       this.invalidate(
@@ -233,6 +287,13 @@ clinicSchema.index(
 clinicSchema.index(
   { departmentIds: 1, verificationStatus: 1 },
   { name: "idx_clinics_departments_status" },
+);
+
+// Supports public structured-location filtering by division/district while
+// keeping verification status in the same compound index.
+clinicSchema.index(
+  { division: 1, district: 1, verificationStatus: 1 },
+  { name: "idx_clinics_division_district_status" },
 );
 
 export const Clinic = registerModel<ClinicFields>(

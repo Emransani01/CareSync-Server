@@ -29,11 +29,16 @@ export interface OperatorPublicRecord {
   name: string;
   avatarUrl?: string;
   bio?: string;
+  professionalTitle?: string;
   qualifications: string[];
   experienceYears?: number;
+  directoryRecordType: "demo" | "real";
   department: PublicDepartmentSummary | null;
+  specialties: PublicDepartmentSummary[];
   clinics: OperatorClinicAssociation[];
   availableFeeRange: OperatorFeeRange | null;
+  /** Present only after authoritative BM&DC evidence was reviewed and approved. */
+  bmdcEvidenceConfirmed?: boolean;
   createdAt: Date;
 }
 
@@ -49,6 +54,8 @@ export interface ClinicPublicRecord {
   description?: string;
   address: string;
   city: string;
+  division?: string;
+  district?: string;
   location: ClinicLocationRecord;
   imageUrl?: string;
   departments: PublicDepartmentSummary[];
@@ -68,6 +75,8 @@ export interface ListOperatorsQuery {
   q?: string;
   departmentId?: string;
   city?: string;
+  division?: string;
+  district?: string;
   minFeePoisha?: number;
   maxFeePoisha?: number;
   sortField: OperatorSortField;
@@ -80,6 +89,8 @@ export interface ListClinicsQuery {
   q?: string;
   departmentId?: string;
   city?: string;
+  division?: string;
+  district?: string;
   sortField: ClinicSortField;
   sortDirection: DiscoverySortDirection;
   skip: number;

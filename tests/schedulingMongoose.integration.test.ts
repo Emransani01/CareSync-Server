@@ -831,6 +831,10 @@ describe("scheduling Mongoose integration (replica set)", () => {
       departmentId,
       verificationStatus: "pending",
     });
+    const unassociatedClinicId = await createClinic({
+      departmentId,
+      verificationStatus: "verified",
+    });
     const operator = await createOperator({
       departmentId,
       clinicIds: [verifiedClinicId, pendingClinicId],
@@ -913,6 +917,12 @@ describe("scheduling Mongoose integration (replica set)", () => {
     }
     const { _id: _omitId, ...templateFields } = template;
     void _omitId;
+    const unassociatedSlot = await Slot.create({
+      ...templateFields,
+      clinicId: unassociatedClinicId,
+      startsAt: new Date("2026-08-03T05:30:00.000Z"),
+      endsAt: new Date("2026-08-03T06:00:00.000Z"),
+    });
     await Slot.create([
       {
         ...templateFields,
@@ -941,6 +951,15 @@ describe("scheduling Mongoose integration (replica set)", () => {
       tuesdayEarly.id,
     ]);
     expect(all.pagination.totalItems).toBe(3);
+    // Verified clinic, but not associated with the operator: hidden.
+    expect(all.items.map((slot) => slot.id)).not.toContain(
+      unassociatedSlot._id.toString(),
+    );
+    await expectAppError(
+      service.getPublicSlot(unassociatedSlot._id.toString()),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
 
     const aug3 = await service.listPublicSlots({ date: "2026-08-03" });
     expect(aug3.items.map((slot) => slot.id)).toEqual([
@@ -957,5 +976,20 @@ describe("scheduling Mongoose integration (replica set)", () => {
       404,
       "RESOURCE_NOT_FOUND",
     );
+
+    // Associating the clinic makes the persisted slot publicly visible.
+    await OperatorProfile.updateOne(
+      { userId: operator.userId },
+      { $addToSet: { clinicIds: unassociatedClinicId } },
+    ).exec();
+    const afterAssociation = await service.listPublicSlots({
+      clinicId: unassociatedClinicId.toHexString(),
+    });
+    expect(afterAssociation.items.map((slot) => slot.id)).toEqual([
+      unassociatedSlot._id.toString(),
+    ]);
+    expect(
+      (await service.getPublicSlot(unassociatedSlot._id.toString())).id,
+    ).toBe(unassociatedSlot._id.toString());
   });
 });

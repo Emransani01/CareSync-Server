@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 
 import { Types } from "mongoose";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createApp } from "../src/app.js";
 import { AuthService } from "../src/auth/authService.js";
@@ -144,6 +144,33 @@ async function seedOperator(
   };
 }
 
+function seedVerificationDocument(
+  context: TestContext,
+  operatorId: string,
+  documentType:
+    | "medical_license"
+    | "degree_certificate"
+    | "other" = "medical_license",
+  deletedAt?: Date,
+): string {
+  const id = new Types.ObjectId().toHexString();
+  context.verificationDocumentRepository.records.push({
+    id,
+    operatorId,
+    uploadedBy: operatorId,
+    documentType,
+    title: `Synthetic ${documentType}`,
+    storageProvider: "mock-private-storage",
+    storageKey: `mock-private/${id}`,
+    mimeType: "application/pdf",
+    sizeBytes: 42,
+    ...(deletedAt ? { deletedAt } : {}),
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+  return id;
+}
+
 interface HttpResult {
   status: number;
   body: unknown;
@@ -203,15 +230,20 @@ interface ProfileBody {
     avatarUrl?: string;
     bio?: string;
     qualifications: string[];
+    professionalTitle?: string;
     experienceYears?: number;
     department: { id: string; name: string; slug: string } | null;
+    specialties: Array<{ id: string; name: string; slug: string }>;
     clinics: Array<{ id: string; publiclyVisible: boolean }>;
     verificationStatus: string;
+    verificationSubmittedAt?: string;
+    verificationRejectionReason?: string;
     accountStatus: string;
     licenseNumber?: string;
     verifiedBy?: string;
     verifiedAt?: string;
     verificationDocumentIds?: string[];
+    profileProvenance?: Array<{ id: string }>;
   };
 }
 
@@ -261,6 +293,16 @@ describe("Phase 5 authentication and role boundaries", () => {
     for (const [method, path, body] of [
       ["GET", ADMIN_PATH, undefined],
       ["GET", `${ADMIN_PATH}/${operator.id}`, undefined],
+      [
+        "PATCH",
+        `${ADMIN_PATH}/${operator.id}/provenance/${new Types.ObjectId().toHexString()}`,
+        { decision: "accepted" },
+      ],
+      [
+        "PATCH",
+        `${ADMIN_PATH}/${operator.id}/directory-review`,
+        { decision: "rejected", reason: "Synthetic reason" },
+      ],
       [
         "PATCH",
         `${ADMIN_PATH}/${operator.id}/verification`,
@@ -332,12 +374,18 @@ describe("Phase 5 operator profile management", () => {
     expect(Object.keys(profile).sort()).toEqual(
       [
         "accountStatus",
+        "bmdcRegistration",
         "clinics",
         "createdAt",
         "department",
+        "directoryRecordType",
+        "directoryReviewHistory",
+        "directoryReviewStatus",
         "email",
         "name",
+        "profileProvenance",
         "qualifications",
+        "specialties",
         "updatedAt",
         "userId",
         "verificationStatus",
@@ -455,6 +503,50 @@ describe("Phase 5 operator profile management", () => {
       },
     );
     expectError(missingDepartment, 400, "VALIDATION_ERROR");
+  });
+
+  it("supports distinct active additional specialties and validates Department references", async () => {
+    const context = await startTestApp();
+    const operator = await seedOperator(context);
+    const additionalDepartmentId = context.operatorRepository.addDepartment({
+      name: "Neurology",
+      slug: "neurology",
+      icon: "brain",
+    });
+
+    const updated = await request(context.baseUrl, "PATCH", PROFILE_PATH, {
+      token: operator.token,
+      body: {
+        professionalTitle: "Consultant",
+        specialtyDepartmentIds: [additionalDepartmentId],
+      },
+    });
+    expect(updated.status).toBe(200);
+    expect(dataOf<ProfileBody>(updated).profile).toMatchObject({
+      professionalTitle: "Consultant",
+      specialties: expect.arrayContaining([
+        expect.objectContaining({ id: operator.departmentId }),
+        expect.objectContaining({ id: additionalDepartmentId }),
+      ]),
+    });
+
+    for (const specialtyDepartmentIds of [
+      [operator.departmentId],
+      [new Types.ObjectId().toHexString()],
+      [additionalDepartmentId, additionalDepartmentId],
+    ]) {
+      expectError(
+        await request(context.baseUrl, "PATCH", PROFILE_PATH, {
+          token: operator.token,
+          body: { specialtyDepartmentIds },
+        }),
+        400,
+        "VALIDATION_ERROR",
+      );
+    }
+    expect(
+      context.operatorRepository.profileFor(operator.id)?.specialtyDepartmentIds,
+    ).toEqual([additionalDepartmentId]);
   });
 
   it("scopes self-service updates to the authenticated operator", async () => {
@@ -804,12 +896,19 @@ describe("Phase 5 admin verification workflow", () => {
     const operator = await seedOperator(context, {
       verificationStatus: "pending",
     });
+    const licenseId = seedVerificationDocument(context, operator.id);
 
     const approved = await request(
       context.baseUrl,
       "PATCH",
       `${ADMIN_PATH}/${operator.id}/verification`,
-      { token: admin.token, body: { decision: "verified" } },
+      {
+        token: admin.token,
+        body: {
+          decision: "verified",
+          verificationDocumentIds: [licenseId],
+        },
+      },
     );
     expect(approved.status).toBe(200);
     const stored = context.operatorRepository.profileFor(operator.id);
@@ -860,7 +959,13 @@ describe("Phase 5 admin verification workflow", () => {
       context.baseUrl,
       "PATCH",
       `${ADMIN_PATH}/${operator.id}/verification`,
-      { token: admin.token, body: { decision: "verified" } },
+      {
+        token: admin.token,
+        body: {
+          decision: "verified",
+          verificationDocumentIds: [licenseId],
+        },
+      },
     );
     expect(reverified.status).toBe(200);
   });
@@ -982,14 +1087,21 @@ describe("Phase 5 admin verification workflow", () => {
     });
     const foreignDocument = record(otherOperator.id);
     const ownDocument = record(operator.id);
+    const ownDegree: typeof ownDocument = {
+      ...record(operator.id),
+      documentType: "degree_certificate",
+      title: "Synthetic degree certificate",
+    };
     context.verificationDocumentRepository.records.push(
       foreignDocument,
       ownDocument,
+      ownDegree,
     );
 
     for (const verificationDocumentIds of [
       [new Types.ObjectId().toHexString()],
       [foreignDocument.id],
+      [ownDegree.id],
     ]) {
       expectError(
         await request(
@@ -1038,6 +1150,7 @@ describe("Phase 5 admin verification workflow", () => {
     const operator = await seedOperator(context, {
       verificationStatus: "pending",
     });
+    const licenseId = seedVerificationDocument(context, operator.id);
 
     expectError(
       await request(context.baseUrl, "GET", `${PROFILE_PATH}/public-profile`, {
@@ -1051,7 +1164,13 @@ describe("Phase 5 admin verification workflow", () => {
       context.baseUrl,
       "PATCH",
       `${ADMIN_PATH}/${operator.id}/verification`,
-      { token: admin.token, body: { decision: "verified" } },
+      {
+        token: admin.token,
+        body: {
+          decision: "verified",
+          verificationDocumentIds: [licenseId],
+        },
+      },
     );
     const verified = await request(
       context.baseUrl,
@@ -1375,12 +1494,19 @@ describe("Phase 5 suspension and reactivation", () => {
     const context = await startTestApp();
     const admin = await seedUser(context, "admin");
     const operator = await seedOperator(context);
+    const licenseId = seedVerificationDocument(context, operator.id);
 
     await request(
       context.baseUrl,
       "PATCH",
       `${ADMIN_PATH}/${operator.id}/verification`,
-      { token: admin.token, body: { decision: "verified" } },
+      {
+        token: admin.token,
+        body: {
+          decision: "verified",
+          verificationDocumentIds: [licenseId],
+        },
+      },
     );
     await request(
       context.baseUrl,
@@ -1405,5 +1531,423 @@ describe("Phase 5 suspension and reactivation", () => {
     ]);
     expect(body.history[0]?.actorId).toBe(admin.id);
     expect(history.text).not.toMatch(/password|token|SENTINEL-LICENSE/i);
+  });
+});
+
+describe("Phase 5 doctor directory provenance and approval", () => {
+  it("requires current accepted provenance and admin duplicate review, preserves history, and keeps BM&DC separate", async () => {
+    const context = await startTestApp();
+    const admin = await seedUser(context, "admin");
+    const operator = await seedOperator(context, { verificationStatus: "verified" });
+    const accountName = context.authRepository.userById(operator.id)?.name;
+    if (!accountName) {
+      throw new Error("Expected seeded operator name.");
+    }
+
+    const nameSource = {
+      field: "name",
+      claimKey: accountName,
+      sourceType: "hospital_website",
+      sourceUrl: "https://hospital.example.test/doctors/synthetic",
+      checkedAt: NOW.toISOString(),
+      pageLocator: "Doctor profile heading",
+    };
+    const departmentSource = {
+      field: "departmentId",
+      claimKey: operator.departmentId,
+      sourceType: "hospital_website",
+      sourceUrl: "https://hospital.example.test/doctors/synthetic/specialty",
+      checkedAt: NOW.toISOString(),
+      pageLocator: "Specialty section",
+    };
+
+    expectError(
+      await request(context.baseUrl, "POST", `${PROFILE_PATH}/provenance`, {
+        token: operator.token,
+        body: { ...nameSource, sourceUrl: "http://hospital.example.test/profile" },
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    const submittedName = await request(
+      context.baseUrl,
+      "POST",
+      `${PROFILE_PATH}/provenance`,
+      { token: operator.token, body: nameSource },
+    );
+    expect(submittedName.status).toBe(201);
+    const nameSourceId = dataOf<ProfileBody>(submittedName).profile.profileProvenance?.[0]?.id;
+    expect(nameSourceId).toBeTruthy();
+
+    const submittedDepartment = await request(
+      context.baseUrl,
+      "POST",
+      `${PROFILE_PATH}/provenance`,
+      { token: operator.token, body: departmentSource },
+    );
+    expect(submittedDepartment.status).toBe(201);
+    const departmentSourceId =
+      dataOf<ProfileBody>(submittedDepartment).profile.profileProvenance?.[1]?.id;
+    expect(departmentSourceId).toBeTruthy();
+
+    const approvePath = `${ADMIN_PATH}/${operator.id}/directory-review`;
+    expectError(
+      await request(context.baseUrl, "PATCH", approvePath, {
+        token: admin.token,
+        body: { decision: "approved", reason: "Reviewed" },
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+    expectError(
+      await request(context.baseUrl, "PATCH", `${ADMIN_PATH}/${operator.id}/provenance/${nameSourceId}`, {
+        token: operator.token,
+        body: { decision: "accepted" },
+      }),
+      403,
+      "AUTH_FORBIDDEN",
+    );
+
+    for (const [sourceId, reason] of [
+      [nameSourceId!, "Name matches the cited institutional page."],
+      [departmentSourceId!, "Department matches the cited profile section."],
+    ]) {
+      const reviewed = await request(
+        context.baseUrl,
+        "PATCH",
+        `${ADMIN_PATH}/${operator.id}/provenance/${sourceId}`,
+        { token: admin.token, body: { decision: "accepted", reason } },
+      );
+      expect(reviewed.status).toBe(200);
+    }
+
+    const possibleDuplicate = await seedOperator(context, {
+      verificationStatus: "verified",
+    });
+    expect(possibleDuplicate.id).not.toBe(operator.id);
+
+    expectError(
+      await request(context.baseUrl, "PATCH", approvePath, {
+        token: admin.token,
+        body: {
+          decision: "approved",
+          reason: "Reviewed the current source references.",
+        },
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+
+    const approved = await request(context.baseUrl, "PATCH", approvePath, {
+      token: admin.token,
+      body: {
+        decision: "approved",
+        duplicateCheckCompleted: true,
+        reason: "Compared both same-name records; the directory source distinguishes the intended account.",
+      },
+    });
+    expect(approved.status).toBe(200);
+    const stored = context.operatorRepository.profileFor(operator.id);
+    expect(stored).toMatchObject({
+      directoryRecordType: "real",
+      directoryReviewStatus: "approved",
+      directoryReviewedBy: admin.id,
+    });
+    expect(stored?.directoryReviewHistory).toHaveLength(1);
+    expect(stored?.profileProvenance[0]?.reviewHistory).toHaveLength(1);
+    expect(stored?.profileProvenance[1]?.reviewHistory).toHaveLength(1);
+    expect(stored?.bmdcConfirmationStatus).toBe("not_submitted");
+
+    const publicOwnProfile = await request(
+      context.baseUrl,
+      "GET",
+      `${PROFILE_PATH}/public-profile`,
+      { token: operator.token },
+    );
+    expect(publicOwnProfile.status).toBe(200);
+    expect(publicOwnProfile.text).toContain('"directoryRecordType":"real"');
+    expect(publicOwnProfile.text).not.toContain("hospital.example.test");
+    expect(publicOwnProfile.text).not.toContain("directoryReviewHistory");
+    expect(publicOwnProfile.text).not.toContain("BM&DC registration number");
+
+    const rejected = await request(context.baseUrl, "PATCH", approvePath, {
+      token: admin.token,
+      body: {
+        decision: "rejected",
+        reason: "The duplicate check did not establish sufficient identity confidence.",
+      },
+    });
+    expect(rejected.status).toBe(200);
+    const afterReject = context.operatorRepository.profileFor(operator.id);
+    expect(afterReject?.directoryReviewStatus).toBe("rejected");
+    expect(afterReject?.directoryReviewHistory.map((entry) => entry.decision)).toEqual([
+      "approved",
+      "rejected",
+    ]);
+    expect(afterReject?.bmdcConfirmationStatus).toBe("not_submitted");
+    expectError(
+      await request(context.baseUrl, "GET", `${PROFILE_PATH}/public-profile`, {
+        token: operator.token,
+      }),
+      403,
+      "DOCTOR_DIRECTORY_APPROVAL_REQUIRED",
+    );
+  });
+
+  it("invalidates an approved real-directory decision when public profile claims change", async () => {
+    const context = await startTestApp();
+    const admin = await seedUser(context, "admin");
+    const operator = await seedOperator(context, { verificationStatus: "verified" });
+    const profile = context.operatorRepository.profileFor(operator.id);
+    if (!profile) {
+      throw new Error("Expected seeded operator profile.");
+    }
+    profile.directoryRecordType = "real";
+    profile.directoryReviewStatus = "approved";
+    profile.directoryReviewedAt = NOW;
+    profile.directoryReviewedBy = admin.id;
+    context.operatorRepository.profiles[
+      context.operatorRepository.profiles.findIndex((entry) => entry.userId === operator.id)
+    ] = profile;
+
+    const changed = await request(context.baseUrl, "PATCH", PROFILE_PATH, {
+      token: operator.token,
+      body: { professionalTitle: "Consultant" },
+    });
+    expect(changed.status).toBe(200);
+    expect(context.operatorRepository.profileFor(operator.id)).toMatchObject({
+      directoryRecordType: "real",
+      directoryReviewStatus: "pending",
+    });
+    expectError(
+      await request(context.baseUrl, "GET", `${PROFILE_PATH}/public-profile`, {
+        token: operator.token,
+      }),
+      403,
+      "DOCTOR_DIRECTORY_APPROVAL_REQUIRED",
+    );
+  });
+});
+
+describe("Phase 2 operator application lifecycle", () => {
+  it("persists a rejection reason and resubmits a rejected application to pending", async () => {
+    const context = await startTestApp();
+    const admin = await seedUser(context, "admin");
+    const operator = await seedOperator(context, {
+      verificationStatus: "pending",
+    });
+    const licenseId = seedVerificationDocument(context, operator.id);
+
+    expectError(
+      await request(
+        context.baseUrl,
+        "POST",
+        `${PROFILE_PATH}/verification/resubmit`,
+        { token: operator.token, body: {} },
+      ),
+      409,
+      "OPERATOR_RESUBMISSION_NOT_ALLOWED",
+    );
+
+    const rejected = await request(
+      context.baseUrl,
+      "PATCH",
+      `${ADMIN_PATH}/${operator.id}/verification`,
+      {
+        token: admin.token,
+        body: {
+          decision: "rejected",
+          reason: "License image is unreadable",
+        },
+      },
+    );
+    expect(rejected.status).toBe(200);
+    expect(
+      dataOf<{ operator: ProfileBody["profile"] }>(rejected).operator
+        .verificationRejectionReason,
+    ).toBe("License image is unreadable");
+
+    const resubmitted = await request(
+      context.baseUrl,
+      "POST",
+      `${PROFILE_PATH}/verification/resubmit`,
+      { token: operator.token, body: {} },
+    );
+    expect(resubmitted.status).toBe(200);
+    const resubmittedProfile = dataOf<ProfileBody>(resubmitted).profile;
+    expect(resubmittedProfile.verificationStatus).toBe("pending");
+    expect(resubmittedProfile.verificationRejectionReason).toBeUndefined();
+    expect(resubmittedProfile.verificationSubmittedAt).toBeTruthy();
+
+    expectError(
+      await request(
+        context.baseUrl,
+        "POST",
+        `${PROFILE_PATH}/verification/resubmit`,
+        { token: operator.token, body: {} },
+      ),
+      409,
+      "OPERATOR_RESUBMISSION_NOT_ALLOWED",
+    );
+
+    const verified = await request(
+      context.baseUrl,
+      "PATCH",
+      `${ADMIN_PATH}/${operator.id}/verification`,
+      {
+        token: admin.token,
+        body: {
+          decision: "verified",
+          verificationDocumentIds: [licenseId],
+        },
+      },
+    );
+    expect(verified.status).toBe(200);
+    expect(
+      dataOf<{ operator: ProfileBody["profile"] }>(verified).operator
+        .verificationStatus,
+    ).toBe("verified");
+    expect(
+      dataOf<{ operator: ProfileBody["profile"] }>(verified).operator
+        .verificationRejectionReason,
+    ).toBeUndefined();
+  });
+
+  it("blocks pending and rejected operators from verified-only professional routes while keeping status access", async () => {
+    const context = await startTestApp();
+    const pending = await seedOperator(context, {
+      verificationStatus: "pending",
+    });
+    const rejected = await seedOperator(context, {
+      verificationStatus: "rejected",
+    });
+
+    const protectedPaths = [
+      "/api/v1/operators/me/appointments/queue",
+      "/api/v1/analytics/operator",
+      `/api/v1/operators/me/patients/${new Types.ObjectId().toHexString()}/clinical-records`,
+    ];
+    for (const operator of [pending, rejected]) {
+      for (const path of protectedPaths) {
+        expectError(
+          await request(context.baseUrl, "GET", path, {
+            token: operator.token,
+          }),
+          403,
+          "OPERATOR_NOT_VERIFIED",
+        );
+      }
+    }
+
+    // Application-status and profile-completion routes remain available.
+    expect(
+      (
+        await request(context.baseUrl, "GET", PROFILE_PATH, {
+          token: pending.token,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(context.baseUrl, "PATCH", PROFILE_PATH, {
+          token: rejected.token,
+          body: { bio: "Updated while rejected" },
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("authenticates an operator /me request once across stacked routers", async () => {
+    const context = await startTestApp();
+    const operator = await seedOperator(context, {
+      verificationStatus: "verified",
+    });
+    const spy = vi.spyOn(context.authService, "getActiveUser");
+
+    const response = await request(
+      context.baseUrl,
+      "POST",
+      `${PROFILE_PATH}/appointments/not-an-id/consultation-notes`,
+      { token: operator.token, body: {} },
+    );
+    expect(response.status).toBe(400);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires active medical-license evidence before approval", async () => {
+    const context = await startTestApp();
+    const admin = await seedUser(context, "admin");
+    const operator = await seedOperator(context, {
+      verificationStatus: "pending",
+    });
+    const other = await seedOperator(context, {
+      verificationStatus: "pending",
+    });
+
+    const degree = seedVerificationDocument(
+      context,
+      operator.id,
+      "degree_certificate",
+    );
+    const foreignLicense = seedVerificationDocument(
+      context,
+      other.id,
+      "medical_license",
+    );
+    const deletedLicense = seedVerificationDocument(
+      context,
+      operator.id,
+      "medical_license",
+      NOW,
+    );
+
+    for (const body of [
+      { decision: "verified" },
+      { decision: "verified", verificationDocumentIds: [] },
+      { decision: "verified", verificationDocumentIds: [degree] },
+      { decision: "verified", verificationDocumentIds: [foreignLicense] },
+      { decision: "verified", verificationDocumentIds: [deletedLicense] },
+      {
+        decision: "verified",
+        verificationDocumentIds: [new Types.ObjectId().toHexString()],
+      },
+    ]) {
+      expectError(
+        await request(
+          context.baseUrl,
+          "PATCH",
+          `${ADMIN_PATH}/${operator.id}/verification`,
+          { token: admin.token, body },
+        ),
+        400,
+        "VALIDATION_ERROR",
+      );
+    }
+    expect(
+      context.operatorRepository.profileFor(operator.id)?.verificationStatus,
+    ).toBe("pending");
+    expect(context.operatorRepository.audits).toHaveLength(0);
+
+    const license = seedVerificationDocument(context, operator.id);
+    const approved = await request(
+      context.baseUrl,
+      "PATCH",
+      `${ADMIN_PATH}/${operator.id}/verification`,
+      {
+        token: admin.token,
+        body: {
+          decision: "verified",
+          verificationDocumentIds: [license],
+        },
+      },
+    );
+    expect(approved.status).toBe(200);
+    expect(
+      context.operatorRepository.profileFor(operator.id)
+        ?.verificationEvidenceHistory.at(-1),
+    ).toMatchObject({
+      decision: "verified",
+      documentIds: [license],
+    });
   });
 });

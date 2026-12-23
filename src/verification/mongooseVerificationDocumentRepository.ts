@@ -8,6 +8,7 @@ import {
   VerificationDocument,
   type VerificationDocumentDocument,
 } from "../models/VerificationDocument.model.js";
+import { verificationDocumentInUse } from "./verificationDocumentErrors.js";
 import type {
   CreateVerificationDocumentCommand,
   ListVerificationDocumentsQuery,
@@ -159,6 +160,30 @@ export function createMongooseVerificationDocumentRepository(): VerificationDocu
         return null;
       }
       return withTransaction(async (session) => {
+        // Re-check references inside the transaction so an Admin decision
+        // committing concurrently cannot leave evidence deleted.
+        const references = await OperatorProfile.countDocuments({
+          $or: [
+            { verificationDocumentIds: toObjectId(command.documentId) },
+            {
+              "verificationEvidenceHistory.documentIds": toObjectId(
+                command.documentId,
+              ),
+            },
+            { bmdcEvidenceDocumentIds: toObjectId(command.documentId) },
+            {
+              "bmdcReviewHistory.documentIds": toObjectId(
+                command.documentId,
+              ),
+            },
+          ],
+        })
+          .session(session)
+          .exec();
+        if (references > 0) {
+          throw verificationDocumentInUse();
+        }
+
         const document = await VerificationDocument.findOneAndUpdate(
           {
             _id: toObjectId(command.documentId),
@@ -191,7 +216,16 @@ export function createMongooseVerificationDocumentRepository(): VerificationDocu
         return 0;
       }
       return OperatorProfile.countDocuments({
-        verificationDocumentIds: toObjectId(documentId),
+        $or: [
+          { verificationDocumentIds: toObjectId(documentId) },
+          {
+            "verificationEvidenceHistory.documentIds": toObjectId(documentId),
+          },
+          { bmdcEvidenceDocumentIds: toObjectId(documentId) },
+          {
+            "bmdcReviewHistory.documentIds": toObjectId(documentId),
+          },
+        ],
       }).exec();
     },
 

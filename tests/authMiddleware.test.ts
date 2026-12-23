@@ -1,8 +1,7 @@
 import type { Server } from "node:http";
 
 import express from "express";
-import { Types } from "mongoose";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AuthService } from "../src/auth/authService.js";
 import { createAuthenticateMiddleware } from "../src/middleware/authenticate.js";
@@ -92,6 +91,20 @@ async function startProtectedApp() {
       response.status(200).json({ success: true, data: { record: "visible" } });
     },
   );
+
+  // Two routers stacked on the same prefix: the first authenticates and lets a
+  // patient through its own role check, the second must still run its
+  // independent admin role check even though authentication short-circuits.
+  const patientScopeRouter = express.Router();
+  patientScopeRouter.use(authenticate, requireRole("patient", "admin"));
+  const adminScopeRouter = express.Router();
+  adminScopeRouter.use(authenticate, requireRole("admin"));
+  adminScopeRouter.get("/scoped", (_request, response) => {
+    response.status(200).json({ success: true, data: { scope: "admin" } });
+  });
+  app.use("/stacked", patientScopeRouter);
+  app.use("/stacked", adminScopeRouter);
+
   app.use(notFound);
   app.use(errorHandler);
 
@@ -237,7 +250,7 @@ describe("role-based authorization", () => {
       email: "rbac-operator@example.com",
       password: PASSWORD,
       licenseNumber: "SYNTHETIC-LIC-RBAC",
-      departmentId: new Types.ObjectId().toHexString(),
+      departmentId: repository.addDepartment({ name: "Cardiology" }),
       clinicIds: [],
     });
     const adminRecord = await repository.createUser({
@@ -304,6 +317,53 @@ describe("role-based authorization", () => {
       success: false,
       error: { code: "AUTH_REQUIRED" },
     });
+  });
+
+  it("authenticates once across stacked routers but still enforces every router's role check", async () => {
+    const { baseUrl, repository, authService } = await startProtectedApp();
+    const patient = await authService.registerPatient({
+      name: "Synthetic Patient",
+      email: "stacked-patient@example.com",
+      password: PASSWORD,
+    });
+    const adminRecord = await repository.createUser({
+      name: "Synthetic Admin",
+      email: "stacked-admin@example.com",
+      role: "admin",
+      status: "active",
+      emailVerified: false,
+    });
+    const admin = await authService.issueSessionForUser(adminRecord);
+    const spy = vi.spyOn(authService, "getActiveUser");
+
+    // The first stacked router allows both roles; the second requires admin.
+    spy.mockClear();
+    const patientResult = await requestJson(
+      baseUrl,
+      "/stacked/scoped",
+      patient.accessToken,
+    );
+    expect(patientResult.status).toBe(403);
+    expect(patientResult.body).toMatchObject({
+      success: false,
+      error: { code: "AUTH_FORBIDDEN" },
+    });
+    // Authentication ran once; the second router reused it but its own
+    // requireRole still rejected the patient.
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    spy.mockClear();
+    const adminResult = await requestJson(
+      baseUrl,
+      "/stacked/scoped",
+      admin.accessToken,
+    );
+    expect(adminResult.status).toBe(200);
+    expect(adminResult.body).toEqual({
+      success: true,
+      data: { scope: "admin" },
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });
 

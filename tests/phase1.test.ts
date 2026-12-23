@@ -43,9 +43,10 @@ describe("Phase 1 HTTP behavior regression", () => {
       };
     };
 
-    expect(response.status).toBe(200);
-    expect(body.success).toBe(true);
-    expect(body.data.status).toBe("ok");
+    // Readiness: no database is connected in this HTTP-only test.
+    expect(response.status).toBe(503);
+    expect(body.success).toBe(false);
+    expect(body.data.status).toBe("degraded");
     expect(body.data.database).toBe("disconnected");
     expect(typeof body.data.uptimeSeconds).toBe("number");
     expect(Number.isNaN(Date.parse(body.data.timestamp))).toBe(false);

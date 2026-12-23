@@ -138,6 +138,14 @@ export class SchedulingService {
     if (!clinic) {
       throw invalidReference("clinicId", "The referenced clinic does not exist.");
     }
+    // Slots and rules may only be created or moved to a clinic that passed
+    // Admin verification; association alone is not sufficient.
+    if (clinic.verificationStatus !== "verified") {
+      throw invalidReference(
+        "clinicId",
+        "The referenced clinic must be verified.",
+      );
+    }
   }
 
   private validateRuleConfiguration(rule: {

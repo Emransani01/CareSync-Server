@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 
 import type { AppointmentService } from "../appointments/appointmentService.js";
 import type { AuthService } from "../auth/authService.js";
@@ -14,6 +14,7 @@ export interface OperatorAppointmentsRouterDependencies {
   config: AuthConfig;
   appointmentService: AppointmentService;
   paymentService: PaymentService;
+  requireVerifiedOperator: RequestHandler;
 }
 
 function authContext(request: Request) {
@@ -30,11 +31,17 @@ function authContext(request: Request) {
 export function createOperatorAppointmentsRouter(
   dependencies: OperatorAppointmentsRouterDependencies,
 ): Router {
-  const { authService, config, appointmentService, paymentService } = dependencies;
+  const {
+    authService,
+    config,
+    appointmentService,
+    paymentService,
+    requireVerifiedOperator,
+  } = dependencies;
   const router = Router();
   const authenticate = createAuthenticateMiddleware({ authService, config });
 
-  router.use(authenticate, requireRole("operator"));
+  router.use(authenticate, requireRole("operator"), requireVerifiedOperator);
 
   router.get(
     "/appointments/queue",

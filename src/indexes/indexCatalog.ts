@@ -12,6 +12,7 @@ import { MedicalDocument } from "../models/MedicalDocument.model.js";
 import { Notification } from "../models/Notification.model.js";
 import { OperatorProfile } from "../models/OperatorProfile.model.js";
 import { Payment } from "../models/Payment.model.js";
+import { PaymentRecovery } from "../models/PaymentRecovery.model.js";
 import { Prescription } from "../models/Prescription.model.js";
 import { RefreshSession } from "../models/RefreshSession.model.js";
 import { Refund } from "../models/Refund.model.js";
@@ -46,6 +47,7 @@ export const INDEX_BOOTSTRAP_MODELS = [
   Notification,
   OperatorProfile,
   Payment,
+  PaymentRecovery,
   Prescription,
   RefreshSession,
   Refund,

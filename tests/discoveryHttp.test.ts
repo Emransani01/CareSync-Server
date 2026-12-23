@@ -63,8 +63,11 @@ interface OperatorDto {
   avatarUrl?: string;
   bio?: string;
   qualifications: string[];
+  professionalTitle?: string;
   experienceYears?: number;
+  directoryRecordType: "demo" | "real";
   department: DepartmentSummary | null;
+  specialties: DepartmentSummary[];
   clinics: Array<{
     id: string;
     name: string;
@@ -528,6 +531,64 @@ function seedBase(): SeededIds {
 }
 
 describe("GET /api/v1/operators", () => {
+  it("exposes the canonical Bangladesh division and district tree", async () => {
+    const result = await get("/api/v1/locations");
+    expect(result.status).toBe(200);
+
+    const body = result.body as {
+      success: true;
+      data: {
+        divisions: Array<{
+          code: string;
+          slug: string;
+          name: string;
+          districts: Array<{
+            code: string;
+            slug: string;
+            name: string;
+            divisionSlug: string;
+          }>;
+        }>;
+      };
+    };
+    expect(body.success).toBe(true);
+
+    const divisions = body.data.divisions;
+    expect(divisions).toHaveLength(8);
+    expect(divisions.map((division) => division.code).sort()).toEqual([
+      "BD-A",
+      "BD-B",
+      "BD-C",
+      "BD-D",
+      "BD-E",
+      "BD-F",
+      "BD-G",
+      "BD-H",
+    ]);
+
+    const districts = divisions.flatMap((division) => division.districts);
+    expect(districts).toHaveLength(64);
+    expect(new Set(districts.map((district) => district.code)).size).toBe(64);
+    for (const division of divisions) {
+      for (const district of division.districts) {
+        expect(district.divisionSlug).toBe(division.slug);
+      }
+    }
+
+    const dhakaDivision = divisions.find(
+      (division) => division.slug === "dhaka",
+    );
+    expect(dhakaDivision?.districts).toHaveLength(13);
+    expect(dhakaDivision?.districts).toContainEqual(
+      expect.objectContaining({ code: "BD-13", slug: "dhaka" }),
+    );
+    expect(
+      divisions
+        .find((division) => division.slug === "khulna")
+        ?.districts.map((district) => district.slug),
+    ).not.toContain("dhaka");
+  });
+
   it("lists only verified active operators with default name order and public DTOs", async () => {
     const ids = seedBase();
     const result = await get("/api/v1/operators");
@@ -564,6 +625,8 @@ describe("GET /api/v1/operators", () => {
         "qualifications",
         "experienceYears",
         "department",
+        "specialties",
+        "directoryRecordType",
         "clinics",
         "availableFeeRange",
       ].sort(),
@@ -598,6 +661,91 @@ describe("GET /api/v1/operators", () => {
     expect(result.text).not.toContain("Dr. Suspended Account");
     expect(result.text).not.toContain("Synthetic Wrong Role");
     expect(result.text).not.toContain("Dr. No Profile");
+  });
+
+  it("publishes demo records with an explicit label and gates real records on directory approval", async () => {
+    const primary = repository.addDepartment({
+      name: "Primary Specialty",
+      slug: "primary-specialty",
+    });
+    const additional = repository.addDepartment({
+      name: "Additional Specialty",
+      slug: "additional-specialty",
+    });
+    const clinic = repository.addClinic({
+      name: "Verified Directory Clinic",
+      slug: "verified-directory-clinic",
+      city: "Dhaka",
+      departmentIds: [primary, additional],
+      verificationStatus: "verified",
+    });
+
+    const pendingReal = repository.addUser({
+      name: "Synthetic Pending Real",
+      role: "operator",
+      status: "active",
+    });
+    repository.addOperatorProfile({
+      userId: pendingReal,
+      departmentId: primary,
+      specialtyDepartmentIds: [additional],
+      directoryRecordType: "real",
+      directoryReviewStatus: "pending",
+      clinicIds: [clinic],
+      verificationStatus: "verified",
+      professionalTitle: "Consultant",
+    });
+
+    const approvedReal = repository.addUser({
+      name: "Synthetic Approved Real",
+      role: "operator",
+      status: "active",
+    });
+    repository.addOperatorProfile({
+      userId: approvedReal,
+      departmentId: primary,
+      specialtyDepartmentIds: [additional],
+      directoryRecordType: "real",
+      directoryReviewStatus: "approved",
+      directoryApprovalExpiresAt: new Date(Date.now() + 10 * 24 * 60 * 60 * 1000),
+      clinicIds: [clinic],
+      verificationStatus: "verified",
+      professionalTitle: "Consultant",
+    });
+
+    const expiredReal = repository.addUser({
+      name: "Synthetic Expired Real",
+      role: "operator",
+      status: "active",
+    });
+    repository.addOperatorProfile({
+      userId: expiredReal,
+      departmentId: primary,
+      directoryRecordType: "real",
+      directoryReviewStatus: "approved",
+      directoryApprovalExpiresAt: new Date(Date.now() - 1),
+      verificationStatus: "verified",
+    });
+
+    const list = expectListSuccess(await get("/api/v1/operators?limit=50"));
+    expect(idsOf(list)).toEqual([approvedReal]);
+    const item = list.data.items[0] as unknown as OperatorDto;
+    expect(item.directoryRecordType).toBe("real");
+    expect(item.professionalTitle).toBe("Consultant");
+    expect(item.specialties.map((department) => department.id)).toEqual([
+      additional,
+      primary,
+    ]);
+
+    const filteredByAdditional = expectListSuccess(
+      await get(`/api/v1/operators?departmentId=${additional}`),
+    );
+    expect(idsOf(filteredByAdditional)).toEqual([approvedReal]);
+    expectError(
+      await get(`/api/v1/operators/${pendingReal}`),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
   });
 
   it("keeps hidden records indistinguishable on list and detail", async () => {
@@ -645,6 +793,8 @@ describe("GET /api/v1/operators", () => {
         "qualifications",
         "experienceYears",
         "department",
+        "specialties",
+        "directoryRecordType",
         "clinics",
         "availableFeeRange",
       ].sort(),
@@ -771,6 +921,147 @@ describe("GET /api/v1/operators", () => {
       ),
     );
     expect(idsOf(cityWithFee)).toEqual([]);
+  });
+
+  it("filters operators and clinics by structured Bangladesh division and district", async () => {
+    const deptStructured = repository.addDepartment({
+      name: "Structured Location",
+      slug: "structured-location",
+    });
+    const dhakaClinic = repository.addClinic({
+      name: "Dhaka Structured Chamber",
+      slug: "dhaka-structured-chamber",
+      city: "Dhaka",
+      division: "dhaka",
+      district: "dhaka",
+      departmentIds: [deptStructured],
+      verificationStatus: "verified",
+    });
+    const khulnaClinic = repository.addClinic({
+      name: "Khulna Structured Chamber",
+      slug: "khulna-structured-chamber",
+      city: "Khulna",
+      division: "khulna",
+      district: "khulna",
+      departmentIds: [deptStructured],
+      verificationStatus: "verified",
+    });
+    const dhakaClinicSecond = repository.addClinic({
+      name: "Dhaka Structured Chamber Two",
+      slug: "dhaka-structured-chamber-two",
+      city: "Dhaka",
+      division: "dhaka",
+      district: "dhaka",
+      departmentIds: [deptStructured],
+      verificationStatus: "verified",
+    });
+    const dhakaOperator = repository.addUser({
+      name: "Dr. Structured Dhaka",
+      role: "operator",
+    });
+    repository.addOperatorProfile({
+      userId: dhakaOperator,
+      departmentId: deptStructured,
+      // Two matching clinics must still produce one doctor row.
+      clinicIds: [dhakaClinic, dhakaClinicSecond],
+      verificationStatus: "verified",
+    });
+    const suspendedOperator = repository.addUser({
+      name: "Dr. Structured Suspended",
+      role: "operator",
+      status: "suspended",
+    });
+    repository.addOperatorProfile({
+      userId: suspendedOperator,
+      departmentId: deptStructured,
+      clinicIds: [dhakaClinic],
+      verificationStatus: "verified",
+    });
+    const unverifiedOperator = repository.addUser({
+      name: "Dr. Structured Unverified",
+      role: "operator",
+    });
+    repository.addOperatorProfile({
+      userId: unverifiedOperator,
+      departmentId: deptStructured,
+      clinicIds: [dhakaClinic],
+      verificationStatus: "pending",
+    });
+    const khulnaOperator = repository.addUser({
+      name: "Dr. Structured Khulna",
+      role: "operator",
+    });
+    repository.addOperatorProfile({
+      userId: khulnaOperator,
+      departmentId: deptStructured,
+      clinicIds: [khulnaClinic],
+      verificationStatus: "verified",
+    });
+
+    const dhaka = expectListSuccess(
+      await get("/api/v1/operators?division=dhaka&district=dhaka"),
+    );
+    // One row for a doctor with two matching clinics; suspended and unverified
+    // doctors are never exposed by location filtering.
+    expect(idsOf(dhaka)).toEqual([dhakaOperator]);
+
+    const khulna = expectListSuccess(
+      await get("/api/v1/operators?division=khulna"),
+    );
+    expect(idsOf(khulna)).toEqual([khulnaOperator]);
+
+    const districtOnly = expectListSuccess(
+      await get("/api/v1/operators?district=khulna"),
+    );
+    expect(idsOf(districtOnly)).toEqual([khulnaOperator]);
+
+    const clinics = expectListSuccess(
+      await get("/api/v1/clinics?division=khulna&district=khulna"),
+    );
+    expect(idsOf(clinics)).toEqual([khulnaClinic]);
+
+    expectError(
+      await get("/api/v1/operators?division=dhaka&district=khulna"),
+      400,
+      "VALIDATION_ERROR",
+    );
+    expectError(
+      await get("/api/v1/operators?division=atlantis"),
+      400,
+      "VALIDATION_ERROR",
+    );
+    expectError(
+      await get("/api/v1/clinics?district=atlantis"),
+      400,
+      "VALIDATION_ERROR",
+    );
+  });
+
+  it("ignores past available slots in fee ranges and fee filters", async () => {
+    const ids = seedBase();
+    repository.addSlot({
+      operatorId: ids.opAlpha,
+      feePoisha: 999_999,
+      startsAt: new Date("2020-01-01T00:00:00.000Z"),
+      status: "available",
+    });
+
+    const list = expectListSuccess(
+      await get("/api/v1/operators?limit=50"),
+    );
+    const alpha = list.data.items.find(
+      (item) => item.id === ids.opAlpha,
+    ) as unknown as { availableFeeRange: unknown };
+    expect(alpha.availableFeeRange).toEqual({
+      minPoisha: 150000,
+      maxPoisha: 200000,
+    });
+
+    const filtered = expectListSuccess(
+      await get("/api/v1/operators?minFee=999999&limit=50"),
+    );
+    expect(idsOf(filtered)).not.toContain(ids.opAlpha);
+    expect(idsOf(filtered)).toEqual([]);
   });
 
   it("narrows compound department, city, minFee, and maxFee filters with AND semantics", async () => {

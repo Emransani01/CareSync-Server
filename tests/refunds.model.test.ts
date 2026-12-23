@@ -76,6 +76,8 @@ describe("Refund model registration and conventions", () => {
         "processedAt",
         "completedAt",
         "failedAt",
+        "lastReconciledAt",
+        "providerFailureCode",
         "notes",
         "_id",
         "createdAt",

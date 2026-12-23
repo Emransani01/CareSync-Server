@@ -62,6 +62,7 @@ const AUDIT_ACTIONS = {
   deleted: "verification_document.deleted",
   inspected: "verification_document.inspected",
   downloaded: "verification_document.downloaded",
+  listed: "verification_document.listed",
 } as const;
 
 export class VerificationDocumentService {
@@ -324,6 +325,7 @@ export class VerificationDocumentService {
   }
 
   async listOperatorDocuments(
+    actor: VerificationDocumentAdminActor,
     rawOperatorId: unknown,
     rawQuery: unknown,
   ): Promise<VerificationDocumentListResult> {
@@ -340,6 +342,19 @@ export class VerificationDocumentService {
       operatorId,
       skip,
       limit: query.limit,
+    });
+    // Metadata-only audit: never document contents, base64, or storage keys.
+    await this.repository.appendAudit({
+      actorType: "user",
+      actorId: actor.actorId,
+      actorRole: actor.actorRole,
+      action: AUDIT_ACTIONS.listed,
+      entityType: "OperatorProfile",
+      entityId: operatorId,
+      redactedSummary: buildAuditSummary(
+        "Operator verification documents listed",
+        { count: result.items.length },
+      ),
     });
     return {
       items: result.items.map(toVerificationDocumentDto),

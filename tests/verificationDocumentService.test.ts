@@ -278,6 +278,7 @@ describe("VerificationDocumentService admin inspection", () => {
     await context.service.uploadOwnDocument(context.operatorId, uploadPayload());
 
     const result = await context.service.listOperatorDocuments(
+      actor,
       context.operatorId,
       {},
     );
@@ -285,7 +286,19 @@ describe("VerificationDocumentService admin inspection", () => {
     expect(JSON.stringify(result)).not.toContain("storageKey");
     expect(JSON.stringify(result)).not.toContain("mock-private/");
 
+    expect(context.repository.audits.at(-1)).toMatchObject({
+      action: "verification_document.listed",
+      actorId: actor.actorId,
+      actorRole: "admin",
+      entityType: "OperatorProfile",
+      entityId: context.operatorId,
+    });
+    expect(JSON.stringify(context.repository.audits.at(-1))).not.toContain(
+      "mock-private/",
+    );
+
     const other = await context.service.listOperatorDocuments(
+      actor,
       context.otherOperatorId,
       {},
     );

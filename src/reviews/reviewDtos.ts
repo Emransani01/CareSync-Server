@@ -42,14 +42,22 @@ export interface TopRatedOperatorDto {
     name: string;
     avatarUrl?: string;
     bio?: string;
+    professionalTitle?: string;
     qualifications: string[];
     experienceYears?: number;
+    directoryRecordType: "demo" | "real";
     department: {
       id: string;
       name: string;
       slug: string;
       icon?: string;
     } | null;
+    specialties: Array<{
+      id: string;
+      name: string;
+      slug: string;
+      icon?: string;
+    }>;
     clinics: Array<{
       id: string;
       name: string;

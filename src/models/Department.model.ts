@@ -20,6 +20,8 @@ export interface DepartmentFields {
   slug: string;
   description?: string;
   icon?: string;
+  /** Inactive departments stay stored but are hidden from public discovery. */
+  isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -49,6 +51,11 @@ const departmentSchema = new Schema<DepartmentFields>(
       type: String,
       trim: true,
       maxlength: DEPARTMENT_ICON_MAX_LENGTH,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
+      required: true,
     },
   },
   MODEL_SCHEMA_OPTIONS,

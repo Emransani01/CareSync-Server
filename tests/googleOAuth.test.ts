@@ -795,6 +795,18 @@ describe("Google OAuth HTTP routes", () => {
     expect(cookies[config.csrfCookieName]).toMatch(
       /^[A-Za-z0-9_-]{43}$/,
     );
+    const refreshCookieHeader = parseSetCookieHeaders(callback).find((header) =>
+      header.startsWith(`${config.refreshCookieName}=`),
+    );
+    const csrfCookieHeader = parseSetCookieHeaders(callback).find((header) =>
+      header.startsWith(`${config.csrfCookieName}=`),
+    );
+    expect(refreshCookieHeader).toMatch(/HttpOnly/i);
+    expect(refreshCookieHeader).toMatch(/SameSite=Lax/i);
+    expect(refreshCookieHeader).toMatch(/Path=\/api\/v1\/auth(?:;|$)/i);
+    expect(csrfCookieHeader).not.toMatch(/HttpOnly/i);
+    expect(csrfCookieHeader).toMatch(/SameSite=Lax/i);
+    expect(csrfCookieHeader).toMatch(/Path=\/(?:;|$)/i);
     const clearedStateCookie = parseSetCookieHeaders(callback).find((header) =>
       header.startsWith(`${config.oauthStateCookieName}=`),
     );
@@ -972,5 +984,223 @@ describe("Google OAuth HTTP routes", () => {
       error: { code: "GOOGLE_OAUTH_NOT_CONFIGURED" },
     });
     expect(provider.calls).toHaveLength(0);
+  });
+
+  it("returns an HTML popup-completion page for browser callback requests without exposing tokens", async () => {
+    const provider = new MockGoogleOAuthProvider(DEFAULT_PROFILE);
+    const { baseUrl, config } = await startGoogleServer({ provider });
+
+    const start = await fetch(`${baseUrl}/api/v1/auth/google/start`, {
+      redirect: "manual",
+      headers: { origin: TEST_CORS_ORIGIN },
+    });
+    expect(start.status).toBe(302);
+    const location = start.headers.get("location");
+    if (!location) throw new Error("Expected redirect location.");
+    const authorizationUrl = new URL(location);
+    const state = authorizationUrl.searchParams.get("state");
+    const stateCookie = parseSetCookies(start)[config.oauthStateCookieName];
+    if (!state || !stateCookie) throw new Error("Expected OAuth state.");
+
+    const callback = await fetch(
+      `${baseUrl}/api/v1/auth/google/callback?code=synthetic-google-code&state=${encodeURIComponent(state)}`,
+      {
+        headers: {
+          accept: "text/html",
+          cookie: buildCookieHeader({
+            [config.oauthStateCookieName]: stateCookie,
+          }),
+        },
+      },
+    );
+
+    expect(callback.status).toBe(200);
+    expect(callback.headers.get("content-type")).toMatch(/text\/html/i);
+    // Scoped only to this HTML completion response so the cross-origin frontend
+    // opener (default unsafe-none) can receive postMessage.
+    expect(callback.headers.get("cross-origin-opener-policy")).toBe(
+      "unsafe-none",
+    );
+    const html = await callback.text();
+    expect(html).toContain("caresync:google-oauth");
+    expect(html).toContain("postMessage");
+    expect(html).toContain("window.close()");
+    expect(html).toContain(JSON.stringify(TEST_CORS_ORIGIN));
+    expect(html).not.toContain("\"*\"");
+    expect(html).not.toContain("accessToken");
+    expect(html).not.toContain("refreshToken");
+    expect(html).not.toContain("Bearer ");
+    // Message must be posted before the popup closes.
+    expect(html.indexOf("postMessage(payload, targetOrigin)")).toBeLessThan(
+      html.indexOf("window.close()"),
+    );
+
+    const refreshCookieHeader = parseSetCookieHeaders(callback).find((header) =>
+      header.startsWith(`${config.refreshCookieName}=`),
+    );
+    expect(refreshCookieHeader).toMatch(/SameSite=Lax/i);
+  });
+
+  it("keeps normal auth cookie SameSite strict and protects refresh after Google callback", async () => {
+    const provider = new MockGoogleOAuthProvider(DEFAULT_PROFILE);
+    const { baseUrl, config } = await startGoogleServer({ provider });
+
+    // Normal registration/login-style auth response should remain Strict.
+    const register = await fetch(`${baseUrl}/api/v1/auth/register/patient`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: TEST_CORS_ORIGIN,
+      },
+      body: JSON.stringify({
+        name: "Strict Cookie Patient",
+        email: "strict-cookie@example.com",
+        password: PASSWORD,
+      }),
+    });
+    expect(register.status).toBe(201);
+    const registerRefresh = parseSetCookieHeaders(register).find((header) =>
+      header.startsWith(`${config.refreshCookieName}=`),
+    );
+    const registerCsrf = parseSetCookieHeaders(register).find((header) =>
+      header.startsWith(`${config.csrfCookieName}=`),
+    );
+    expect(registerRefresh).toMatch(/SameSite=Strict/i);
+    expect(registerCsrf).toMatch(/SameSite=Strict/i);
+
+    // Complete Google callback (sets scoped Lax cookies for callback response).
+    const start = await fetch(`${baseUrl}/api/v1/auth/google/start`, {
+      redirect: "manual",
+      headers: { origin: TEST_CORS_ORIGIN },
+    });
+    const location = start.headers.get("location");
+    if (!location) throw new Error("Expected redirect location.");
+    const state = new URL(location).searchParams.get("state");
+    const stateCookie = parseSetCookies(start)[config.oauthStateCookieName];
+    if (!state || !stateCookie) throw new Error("Expected OAuth state.");
+    const callback = await fetch(
+      `${baseUrl}/api/v1/auth/google/callback?code=synthetic-google-code&state=${encodeURIComponent(state)}`,
+      {
+        headers: {
+          cookie: buildCookieHeader({
+            [config.oauthStateCookieName]: stateCookie,
+          }),
+        },
+      },
+    );
+    expect(callback.status).toBe(200);
+    const callbackCookies = parseSetCookies(callback);
+
+    // Refresh must still require CSRF/origin protections.
+    const missingCsrf = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+      method: "POST",
+      headers: {
+        origin: TEST_CORS_ORIGIN,
+        cookie: buildCookieHeader({
+          [config.refreshCookieName]: callbackCookies[config.refreshCookieName]!,
+          [config.csrfCookieName]: callbackCookies[config.csrfCookieName]!,
+        }),
+      },
+    });
+    expect(missingCsrf.status).toBe(403);
+    expect(await missingCsrf.json()).toMatchObject({
+      success: false,
+      error: { code: "AUTH_CSRF_FAILED" },
+    });
+
+    const badOrigin = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+      method: "POST",
+      headers: {
+        origin: "http://evil.example",
+        "x-csrf-token": callbackCookies[config.csrfCookieName]!,
+        cookie: buildCookieHeader({
+          [config.refreshCookieName]: callbackCookies[config.refreshCookieName]!,
+          [config.csrfCookieName]: callbackCookies[config.csrfCookieName]!,
+        }),
+      },
+    });
+    expect(badOrigin.status).toBe(403);
+    expect(await badOrigin.json()).toMatchObject({
+      success: false,
+      error: { code: "AUTH_ORIGIN_DENIED" },
+    });
+  });
+
+  it("sets scoped COOP on Google start redirect and keeps global COOP on other responses", async () => {
+    const provider = new MockGoogleOAuthProvider(DEFAULT_PROFILE);
+    const { baseUrl } = await startGoogleServer({ provider });
+
+    const start = await fetch(`${baseUrl}/api/v1/auth/google/start`, {
+      redirect: "manual",
+      headers: { origin: TEST_CORS_ORIGIN },
+    });
+    expect(start.status).toBe(302);
+    // Popup start navigation must not inherit global same-origin COOP, or
+    // window.opener is severed before the callback can postMessage.
+    expect(start.headers.get("cross-origin-opener-policy")).toBe("unsafe-none");
+
+    // Unrelated JSON API response keeps global Helmet COOP.
+    const register = await fetch(`${baseUrl}/api/v1/auth/register/patient`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: TEST_CORS_ORIGIN,
+      },
+      body: JSON.stringify({
+        name: "COOP Check Patient",
+        email: "coop-check@example.com",
+        password: PASSWORD,
+      }),
+    });
+    expect(register.status).toBe(201);
+    expect(register.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+  });
+
+  it("rejects untrusted browser origin and does not embed untrusted referer origin", async () => {
+    const provider = new MockGoogleOAuthProvider(DEFAULT_PROFILE);
+    const { baseUrl, config } = await startGoogleServer({ provider });
+
+    // CORS blocks untrusted Origin headers before route handling.
+    const blocked = await fetch(`${baseUrl}/api/v1/auth/google/start`, {
+      redirect: "manual",
+      headers: { origin: "https://evil.example" },
+    });
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toMatchObject({
+      success: false,
+      error: { code: "AUTH_ORIGIN_DENIED" },
+    });
+
+    // A navigation-like request with no Origin but an untrusted Referer must not
+    // produce a postMessage target for that referer.
+    const start = await fetch(`${baseUrl}/api/v1/auth/google/start`, {
+      redirect: "manual",
+      headers: { referer: "https://evil.example/login" },
+    });
+    expect(start.status).toBe(302);
+    const location = start.headers.get("location");
+    if (!location) throw new Error("Expected redirect location.");
+    const state = new URL(location).searchParams.get("state");
+    const stateCookie = parseSetCookies(start)[config.oauthStateCookieName];
+    if (!state || !stateCookie) throw new Error("Expected OAuth state.");
+
+    const callback = await fetch(
+      `${baseUrl}/api/v1/auth/google/callback?code=synthetic-google-code&state=${encodeURIComponent(state)}`,
+      {
+        headers: {
+          accept: "text/html",
+          cookie: buildCookieHeader({
+            [config.oauthStateCookieName]: stateCookie,
+          }),
+        },
+      },
+    );
+
+    expect(callback.status).toBe(200);
+    const html = await callback.text();
+    expect(html).toContain("window.close()");
+    expect(html).not.toContain("https://evil.example");
+    expect(html).toContain("var targetOrigin = null");
+    expect(html).not.toContain("\"*\"");
   });
 });

@@ -28,5 +28,18 @@ export function createOperatorsRouter(discoveryService: DiscoveryService): Route
     }),
   );
 
+  router.get(
+    "/:id/bmdc-confirmation",
+    asyncRoute(async (request, response) => {
+      const confirmation = await discoveryService.getBmdcConfirmation(
+        request.params.id,
+      );
+      response.status(200).json({
+        success: true,
+        data: { confirmation },
+      });
+    }),
+  );
+
   return router;
 }

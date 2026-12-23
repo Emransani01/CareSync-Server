@@ -6,15 +6,27 @@ import { Clinic } from "../models/Clinic.model.js";
 import { Department } from "../models/Department.model.js";
 import {
   OPERATOR_CLINIC_ASSOCIATIONS_MAX_COUNT,
+  OPERATOR_PROFILE_PROVENANCE_MAX_COUNT,
   OperatorProfile,
 } from "../models/OperatorProfile.model.js";
 import { RefreshSession } from "../models/RefreshSession.model.js";
 import { COLLECTION_NAMES } from "../models/shared/collectionNames.js";
+import type { BmdcConfirmationStatus } from "../models/shared/enums.js";
 import { User } from "../models/User.model.js";
+import { VerificationDocument } from "../models/VerificationDocument.model.js";
+import {
+  BMDC_AUTHORITATIVE_DOCUMENT_TYPES,
+  isAuthoritativeBmdcEvidenceSource,
+  isAuthoritativeBmdcEvidenceType,
+} from "./bmdcRegistration.js";
+import { verificationEvidenceConflict } from "./operatorErrors.js";
 import type {
   AccountStatusChangeCommand,
   AuditLogInput,
   AuditLogRecord,
+  BmdcDecisionCommand,
+  BmdcRegistrationSubmitCommand,
+  BmdcRegistrationSubmitResult,
   ListOperatorsQuery,
   OperatorAccountRecord,
   OperatorClinicRecord,
@@ -25,6 +37,7 @@ import type {
   OperatorRepository,
   PaginatedOperatorRecords,
   VerificationDecisionCommand,
+  VerificationResubmissionCommand,
 } from "./operatorRepository.js";
 
 const OBJECT_ID_HEX_PATTERN = /^[a-f0-9]{24}$/i;
@@ -37,6 +50,30 @@ function toObjectId(value: string): Types.ObjectId {
   return new Types.ObjectId(value);
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === 11000
+  );
+}
+
+function bmdcStatusMatch(status: BmdcConfirmationStatus): Record<string, unknown> {
+  return status === "not_submitted"
+    ? {
+        $or: [
+          { bmdcConfirmationStatus: { $exists: false } },
+          { bmdcConfirmationStatus: "not_submitted" },
+        ],
+      }
+    : { bmdcConfirmationStatus: status };
+}
+
 function toOperatorProfileRecord(
   document: InstanceType<typeof OperatorProfile>,
 ): OperatorProfileRecord {
@@ -45,22 +82,122 @@ function toOperatorProfileRecord(
     userId: document.userId.toString(),
     licenseNumber: document.licenseNumber,
     ...(document.bio !== undefined ? { bio: document.bio } : {}),
+    ...(document.professionalTitle !== undefined
+      ? { professionalTitle: document.professionalTitle }
+      : {}),
     qualifications: [...(document.qualifications ?? [])],
     ...(document.experienceYears !== undefined
       ? { experienceYears: document.experienceYears }
       : {}),
     departmentId: document.departmentId.toString(),
+    specialtyDepartmentIds: (document.specialtyDepartmentIds ?? []).map((id) =>
+      id.toString(),
+    ),
+    directoryRecordType: document.directoryRecordType ?? "demo",
+    directoryReviewStatus:
+      document.directoryReviewStatus ?? "not_required",
+    ...(document.directoryReviewedAt !== undefined
+      ? { directoryReviewedAt: document.directoryReviewedAt }
+      : {}),
+    ...(document.directoryApprovalExpiresAt !== undefined
+      ? { directoryApprovalExpiresAt: document.directoryApprovalExpiresAt }
+      : {}),
+    ...(document.directoryReviewedBy !== undefined
+      ? { directoryReviewedBy: document.directoryReviewedBy.toString() }
+      : {}),
+    ...(document.directoryReviewReason !== undefined
+      ? { directoryReviewReason: document.directoryReviewReason }
+      : {}),
+    directoryReviewHistory: (document.directoryReviewHistory ?? []).map(
+      (entry) => ({
+        decision: entry.decision,
+        decidedAt: entry.decidedAt,
+        decidedBy: entry.decidedBy.toString(),
+        reason: entry.reason,
+      }),
+    ),
+    profileProvenance: (document.profileProvenance ?? []).map((source) => ({
+      id: source._id?.toString() ?? "",
+      field: source.field,
+      claimKey: source.claimKey,
+      sourceType: source.sourceType,
+      sourceUrl: source.sourceUrl,
+      checkedAt: source.checkedAt,
+      pageLocator: source.pageLocator,
+      reviewStatus: source.reviewStatus,
+      ...(source.reviewedAt !== undefined ? { reviewedAt: source.reviewedAt } : {}),
+      ...(source.reviewedBy !== undefined
+        ? { reviewedBy: source.reviewedBy.toString() }
+        : {}),
+      ...(source.reviewReason !== undefined
+        ? { reviewReason: source.reviewReason }
+        : {}),
+      reviewHistory: (source.reviewHistory ?? []).map((entry) => ({
+        decision: entry.decision,
+        decidedAt: entry.decidedAt,
+        decidedBy: entry.decidedBy.toString(),
+        ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+      })),
+    })),
     clinicIds: (document.clinicIds ?? []).map((id) => id.toString()),
     verificationStatus: document.verificationStatus,
     ...(document.verificationSubmittedAt !== undefined
       ? { verificationSubmittedAt: document.verificationSubmittedAt }
       : {}),
+    ...(document.verificationRejectionReason !== undefined
+      ? { verificationRejectionReason: document.verificationRejectionReason }
+      : {}),
+    verificationEvidenceHistory: (
+      document.verificationEvidenceHistory ?? []
+    ).map((entry) => ({
+      decision: entry.decision,
+      documentIds: (entry.documentIds ?? []).map((id) => id.toString()),
+      decidedAt: entry.decidedAt,
+      ...(entry.decidedBy !== undefined
+        ? { decidedBy: entry.decidedBy.toString() }
+        : {}),
+    })),
     ...(document.verifiedAt !== undefined
       ? { verifiedAt: document.verifiedAt }
       : {}),
     ...(document.verifiedBy !== undefined
       ? { verifiedBy: document.verifiedBy.toString() }
       : {}),
+    ...(document.bmdcRegistrationNumber !== undefined
+      ? { bmdcRegistrationNumber: document.bmdcRegistrationNumber }
+      : {}),
+    ...(document.bmdcRegistrationNumberOriginal !== undefined
+      ? { bmdcRegistrationNumberOriginal: document.bmdcRegistrationNumberOriginal }
+      : {}),
+    bmdcConfirmationStatus:
+      document.bmdcConfirmationStatus ?? "not_submitted",
+    ...(document.bmdcEvidenceSource !== undefined
+      ? { bmdcEvidenceSource: document.bmdcEvidenceSource }
+      : {}),
+    ...(document.bmdcEvidenceType !== undefined
+      ? { bmdcEvidenceType: document.bmdcEvidenceType }
+      : {}),
+    bmdcEvidenceDocumentIds: (
+      document.bmdcEvidenceDocumentIds ?? []
+    ).map((id) => id.toString()),
+    ...(document.bmdcConfirmedAt !== undefined
+      ? { bmdcConfirmedAt: document.bmdcConfirmedAt }
+      : {}),
+    ...(document.bmdcConfirmedBy !== undefined
+      ? { bmdcConfirmedBy: document.bmdcConfirmedBy.toString() }
+      : {}),
+    ...(document.bmdcRejectionReason !== undefined
+      ? { bmdcRejectionReason: document.bmdcRejectionReason }
+      : {}),
+    bmdcReviewHistory: (document.bmdcReviewHistory ?? []).map((entry) => ({
+      decision: entry.decision,
+      evidenceSource: entry.evidenceSource,
+      evidenceType: entry.evidenceType,
+      documentIds: (entry.documentIds ?? []).map((id) => id.toString()),
+      decidedAt: entry.decidedAt,
+      decidedBy: entry.decidedBy.toString(),
+      ...(entry.reason !== undefined ? { reason: entry.reason } : {}),
+    })),
     createdAt: document.createdAt,
     updatedAt: document.updatedAt,
   };
@@ -122,6 +259,9 @@ interface OperatorListAggregationRow {
   items: Array<{
     userId: Types.ObjectId;
     verificationStatus: OperatorListRecord["verificationStatus"];
+    bmdcConfirmationStatus?: BmdcConfirmationStatus;
+    directoryRecordType?: "demo" | "real";
+    directoryReviewStatus?: "not_required" | "pending" | "approved" | "rejected";
     createdAt: Date;
     updatedAt: Date;
     clinicCount: number;
@@ -161,6 +301,17 @@ export function createMongooseOperatorRepository(): OperatorRepository {
       }
       const document = await OperatorProfile.findOne({
         userId: toObjectId(userId),
+      })
+        .select(
+          "+profileProvenance +directoryReviewHistory +directoryReviewedBy +directoryReviewReason",
+        )
+        .exec();
+      return document ? toOperatorProfileRecord(document) : null;
+    },
+
+    async findProfileByBmdcRegistrationNumber(normalizedNumber) {
+      const document = await OperatorProfile.findOne({
+        bmdcRegistrationNumber: normalizedNumber,
       }).exec();
       return document ? toOperatorProfileRecord(document) : null;
     },
@@ -170,7 +321,7 @@ export function createMongooseOperatorRepository(): OperatorRepository {
         return null;
       }
       const document = await Department.findById(departmentId)
-        .select({ name: 1, slug: 1, icon: 1 })
+        .select({ name: 1, slug: 1, icon: 1, isActive: 1 })
         .lean()
         .exec();
       if (!document) {
@@ -181,8 +332,66 @@ export function createMongooseOperatorRepository(): OperatorRepository {
         name: document.name,
         slug: document.slug,
         ...(document.icon !== undefined ? { icon: document.icon } : {}),
+        isActive: document.isActive,
       };
       return record;
+    },
+
+    async findDepartmentsByIds(departmentIds) {
+      const objectIds = departmentIds
+        .filter(isObjectIdHex)
+        .map(toObjectId);
+      if (objectIds.length === 0) {
+        return [];
+      }
+      const documents = await Department.find({ _id: { $in: objectIds } })
+        .select({ name: 1, slug: 1, icon: 1, isActive: 1 })
+        .lean()
+        .exec();
+      return documents.map((document): OperatorDepartmentRecord => ({
+        id: document._id.toString(),
+        name: document.name,
+        slug: document.slug,
+        ...(document.icon !== undefined ? { icon: document.icon } : {}),
+        isActive: document.isActive,
+      }));
+    },
+
+    async findPotentialDuplicateProfiles(userId, name, clinicIds) {
+      if (!isObjectIdHex(userId)) {
+        return [];
+      }
+      const matchingAccounts = await User.find({
+        _id: { $ne: toObjectId(userId) },
+        role: "operator",
+        name: new RegExp(`^${escapeRegExp(name.trim())}$`, "i"),
+      })
+        .select({ name: 1 })
+        .lean()
+        .exec();
+      if (matchingAccounts.length === 0) {
+        return [];
+      }
+      const profileFilter: Record<string, unknown> = {
+        userId: { $in: matchingAccounts.map((account) => account._id) },
+      };
+      const clinicObjectIds = clinicIds.filter(isObjectIdHex).map(toObjectId);
+      if (clinicObjectIds.length > 0) {
+        profileFilter.clinicIds = { $in: clinicObjectIds };
+      } else if (clinicIds.length > 0) {
+        return [];
+      }
+      const profiles = await OperatorProfile.find(profileFilter)
+        .select({ userId: 1 })
+        .lean()
+        .exec();
+      const matchingIds = new Set(profiles.map((profile) => profile.userId.toString()));
+      return matchingAccounts
+        .filter((account) => matchingIds.has(account._id.toString()))
+        .map((account) => ({
+          userId: account._id.toString(),
+          name: account.name,
+        }));
     },
 
     async findClinicsByIds(clinicIds) {
@@ -225,6 +434,9 @@ export function createMongooseOperatorRepository(): OperatorRepository {
       if (update.set.bio !== undefined) {
         set.bio = update.set.bio;
       }
+      if (update.set.professionalTitle !== undefined) {
+        set.professionalTitle = update.set.professionalTitle;
+      }
       if (update.set.qualifications !== undefined) {
         set.qualifications = update.set.qualifications;
       }
@@ -234,11 +446,36 @@ export function createMongooseOperatorRepository(): OperatorRepository {
       if (update.set.departmentId !== undefined) {
         set.departmentId = toObjectId(update.set.departmentId);
       }
+      if (update.set.specialtyDepartmentIds !== undefined) {
+        set.specialtyDepartmentIds = update.set.specialtyDepartmentIds.map(
+          toObjectId,
+        );
+      }
       for (const field of update.unset) {
         unset[field] = 1;
       }
 
       return withTransaction(async (session) => {
+        const invalidatesDirectoryReview =
+          Object.keys(set).length > 0 ||
+          Object.keys(unset).length > 0 ||
+          update.account?.set.name !== undefined;
+        const existing = invalidatesDirectoryReview
+          ? await OperatorProfile.findOne({ userId: toObjectId(userId) })
+              .select({ directoryRecordType: 1 })
+              .session(session)
+              .lean()
+              .exec()
+          : null;
+        const clearApprovedDirectoryReview =
+          existing?.directoryRecordType === "real" && invalidatesDirectoryReview;
+        if (clearApprovedDirectoryReview) {
+          set.directoryReviewStatus = "pending";
+          unset.directoryReviewedAt = 1;
+          unset.directoryReviewedBy = 1;
+          unset.directoryApprovalExpiresAt = 1;
+          unset.directoryReviewReason = 1;
+        }
         const hasProfileChange =
           Object.keys(set).length > 0 || Object.keys(unset).length > 0;
         const document = hasProfileChange
@@ -249,10 +486,17 @@ export function createMongooseOperatorRepository(): OperatorRepository {
                 ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
               },
               { returnDocument: "after", runValidators: true, session },
-            ).exec()
+            )
+              .select(
+                "+profileProvenance +directoryReviewHistory +directoryReviewedBy +directoryReviewReason",
+              )
+              .exec()
           : await OperatorProfile.findOne({
               userId: toObjectId(userId),
             })
+              .select(
+                "+profileProvenance +directoryReviewHistory +directoryReviewedBy +directoryReviewReason",
+              )
               .session(session)
               .exec();
 
@@ -301,25 +545,234 @@ export function createMongooseOperatorRepository(): OperatorRepository {
       });
     },
 
+    async addProfileProvenance(command) {
+      if (!isObjectIdHex(command.userId)) {
+        return null;
+      }
+      return withTransaction(async (session) => {
+        const existing = await OperatorProfile.findOne({
+          userId: toObjectId(command.userId),
+        })
+          .select({ directoryRecordType: 1 })
+          .session(session)
+          .lean()
+          .exec();
+        if (!existing) {
+          return null;
+        }
+        const set: Record<string, unknown> = {};
+        const unset: Record<string, 1> = {};
+        if (existing.directoryRecordType === "real") {
+          set.directoryReviewStatus = "pending";
+          unset.directoryReviewedAt = 1;
+          unset.directoryReviewedBy = 1;
+          unset.directoryApprovalExpiresAt = 1;
+          unset.directoryReviewReason = 1;
+        }
+        const document = await OperatorProfile.findOneAndUpdate(
+          {
+            userId: toObjectId(command.userId),
+            $expr: {
+              $lt: [
+                { $size: { $ifNull: ["$profileProvenance", []] } },
+                OPERATOR_PROFILE_PROVENANCE_MAX_COUNT,
+              ],
+            },
+          },
+          {
+            $push: { profileProvenance: command.source },
+            ...(Object.keys(set).length > 0 ? { $set: set } : {}),
+            ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
+          },
+          { returnDocument: "after", runValidators: true, session },
+        )
+          .select(
+            "+profileProvenance +directoryReviewHistory +directoryReviewedBy +directoryReviewReason",
+          )
+          .exec();
+        if (document) {
+          return toOperatorProfileRecord(document);
+        }
+        const current = await OperatorProfile.findOne({
+          userId: toObjectId(command.userId),
+        })
+          .select("+profileProvenance")
+          .session(session)
+          .lean()
+          .exec();
+        return current
+          ? current.profileProvenance.length >= OPERATOR_PROFILE_PROVENANCE_MAX_COUNT
+            ? "limit-reached"
+            : null
+          : null;
+      });
+    },
+
+    async recordProfileProvenanceDecision(command) {
+      if (
+        !isObjectIdHex(command.userId) ||
+        !isObjectIdHex(command.sourceId) ||
+        !isObjectIdHex(command.decidedBy)
+      ) {
+        return null;
+      }
+      return withTransaction(async (session) => {
+        const document = await OperatorProfile.findOneAndUpdate(
+          {
+            userId: toObjectId(command.userId),
+            profileProvenance: {
+              $elemMatch: {
+                _id: toObjectId(command.sourceId),
+                reviewStatus: command.expectedStatus,
+              },
+            },
+          },
+          {
+            $set: {
+              "profileProvenance.$.reviewStatus": command.decision,
+              "profileProvenance.$.reviewedAt": command.decidedAt,
+              "profileProvenance.$.reviewedBy": toObjectId(command.decidedBy),
+              ...(command.reason !== undefined
+                ? { "profileProvenance.$.reviewReason": command.reason }
+                : {}),
+              ...(command.invalidateDirectoryReview
+                ? { directoryReviewStatus: "pending" }
+                : {}),
+            },
+            ...((command.reason === undefined || command.invalidateDirectoryReview)
+              ? {
+                  $unset: {
+                    ...(command.reason === undefined
+                      ? { "profileProvenance.$.reviewReason": 1 }
+                      : {}),
+                    ...(command.invalidateDirectoryReview
+                      ? {
+                          directoryReviewedAt: 1,
+                          directoryReviewedBy: 1,
+                          directoryApprovalExpiresAt: 1,
+                          directoryReviewReason: 1,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+            $push: {
+              "profileProvenance.$.reviewHistory": {
+                decision: command.decision,
+                decidedAt: command.decidedAt,
+                decidedBy: toObjectId(command.decidedBy),
+                ...(command.reason !== undefined
+                  ? { reason: command.reason }
+                  : {}),
+              },
+            },
+          },
+          { returnDocument: "after", runValidators: true, session },
+        )
+          .select(
+            "+profileProvenance +directoryReviewHistory +directoryReviewedBy +directoryReviewReason",
+          )
+          .exec();
+        if (!document) {
+          return null;
+        }
+        await AuditLog.create([toAuditDocument(command.audit)], { session });
+        return toOperatorProfileRecord(document);
+      });
+    },
+
+    async recordDirectoryReviewDecision(command) {
+      if (
+        !isObjectIdHex(command.userId) ||
+        !isObjectIdHex(command.decidedBy)
+      ) {
+        return null;
+      }
+      return withTransaction(async (session) => {
+        const document = await OperatorProfile.findOneAndUpdate(
+          {
+            userId: toObjectId(command.userId),
+            directoryReviewStatus: command.expectedStatus,
+          },
+          {
+            $set: {
+              directoryRecordType: "real",
+              directoryReviewStatus: command.decision,
+              directoryReviewedAt: command.decidedAt,
+              directoryReviewedBy: toObjectId(command.decidedBy),
+              directoryReviewReason: command.reason,
+              ...(command.approvalExpiresAt !== undefined
+                ? { directoryApprovalExpiresAt: command.approvalExpiresAt }
+                : {}),
+            },
+            ...(command.approvalExpiresAt === undefined
+              ? { $unset: { directoryApprovalExpiresAt: 1 } }
+              : {}),
+            $push: {
+              directoryReviewHistory: {
+                decision: command.decision,
+                decidedAt: command.decidedAt,
+                decidedBy: toObjectId(command.decidedBy),
+                reason: command.reason,
+              },
+            },
+          },
+          { returnDocument: "after", runValidators: true, session },
+        )
+          .select(
+            "+profileProvenance +directoryReviewHistory +directoryReviewedBy +directoryReviewReason",
+          )
+          .exec();
+        if (!document) {
+          return null;
+        }
+        await AuditLog.create([toAuditDocument(command.audit)], { session });
+        return toOperatorProfileRecord(document);
+      });
+    },
+
     async addClinicAssociation(userId, clinicId) {
       if (!isObjectIdHex(userId) || !isObjectIdHex(clinicId)) {
         return "missing-profile";
       }
       const clinicObjectId = toObjectId(clinicId);
-      const result = await OperatorProfile.updateOne(
+      const associationGuard = {
+        userId: toObjectId(userId),
+        clinicIds: { $ne: clinicObjectId },
+        $expr: {
+          $lt: [
+            { $size: { $ifNull: ["$clinicIds", []] } },
+            OPERATOR_CLINIC_ASSOCIATIONS_MAX_COUNT,
+          ],
+        },
+      };
+      const realResult = await OperatorProfile.updateOne(
+        { ...associationGuard, directoryRecordType: "real" },
         {
-          userId: toObjectId(userId),
-          clinicIds: { $ne: clinicObjectId },
-          $expr: {
-            $lt: [
-              { $size: { $ifNull: ["$clinicIds", []] } },
-              OPERATOR_CLINIC_ASSOCIATIONS_MAX_COUNT,
-            ],
+          $addToSet: { clinicIds: clinicObjectId },
+          $set: { directoryReviewStatus: "pending" },
+          $unset: {
+            directoryReviewedAt: 1,
+            directoryReviewedBy: 1,
+            directoryApprovalExpiresAt: 1,
+            directoryReviewReason: 1,
           },
+        },
+      ).exec();
+      if (realResult.modifiedCount === 1) {
+        return "added";
+      }
+      const demoResult = await OperatorProfile.updateOne(
+        {
+          ...associationGuard,
+          $or: [
+            { directoryRecordType: { $exists: false } },
+            { directoryRecordType: "demo" },
+          ],
         },
         { $addToSet: { clinicIds: clinicObjectId } },
       ).exec();
-      if (result.modifiedCount === 1) {
+      if (demoResult.modifiedCount === 1) {
         return "added";
       }
       const profile = await OperatorProfile.findOne({
@@ -345,14 +798,38 @@ export function createMongooseOperatorRepository(): OperatorRepository {
         return "missing-profile";
       }
       const clinicObjectId = toObjectId(clinicId);
-      const result = await OperatorProfile.updateOne(
+      const realResult = await OperatorProfile.updateOne(
         {
           userId: toObjectId(userId),
           clinicIds: clinicObjectId,
+          directoryRecordType: "real",
+        },
+        {
+          $pull: { clinicIds: clinicObjectId },
+          $set: { directoryReviewStatus: "pending" },
+          $unset: {
+            directoryReviewedAt: 1,
+            directoryReviewedBy: 1,
+            directoryApprovalExpiresAt: 1,
+            directoryReviewReason: 1,
+          },
+        },
+      ).exec();
+      if (realResult.modifiedCount === 1) {
+        return "removed";
+      }
+      const demoResult = await OperatorProfile.updateOne(
+        {
+          userId: toObjectId(userId),
+          clinicIds: clinicObjectId,
+          $or: [
+            { directoryRecordType: { $exists: false } },
+            { directoryRecordType: "demo" },
+          ],
         },
         { $pull: { clinicIds: clinicObjectId } },
       ).exec();
-      if (result.modifiedCount === 1) {
+      if (demoResult.modifiedCount === 1) {
         return "removed";
       }
       const exists = await OperatorProfile.exists({
@@ -365,6 +842,9 @@ export function createMongooseOperatorRepository(): OperatorRepository {
       const profileMatch: Record<string, unknown> = {};
       if (query.verificationStatus !== undefined) {
         profileMatch.verificationStatus = query.verificationStatus;
+      }
+      if (query.bmdcConfirmationStatus !== undefined) {
+        Object.assign(profileMatch, bmdcStatusMatch(query.bmdcConfirmationStatus));
       }
       const accountMatch: Record<string, unknown> = { "account.role": "operator" };
       if (query.accountStatus !== undefined) {
@@ -402,6 +882,9 @@ export function createMongooseOperatorRepository(): OperatorRepository {
                   _id: 0,
                   userId: 1,
                   verificationStatus: 1,
+                  bmdcConfirmationStatus: 1,
+                  directoryRecordType: 1,
+                  directoryReviewStatus: 1,
                   // OperatorProfile timestamps, not User account timestamps.
                   createdAt: 1,
                   updatedAt: 1,
@@ -424,6 +907,10 @@ export function createMongooseOperatorRepository(): OperatorRepository {
         name: row.account.name,
         email: row.account.email,
         verificationStatus: row.verificationStatus,
+        bmdcConfirmationStatus:
+          row.bmdcConfirmationStatus ?? "not_submitted",
+        directoryRecordType: row.directoryRecordType ?? "demo",
+        directoryReviewStatus: row.directoryReviewStatus ?? "not_required",
         accountStatus: row.account.status,
         clinicCount: row.clinicCount,
         // OperatorProfile timestamps, not User account timestamps.
@@ -460,7 +947,15 @@ export function createMongooseOperatorRepository(): OperatorRepository {
           set.verifiedBy = toObjectId(command.verifiedBy);
         }
         const unset: Record<string, 1> = {};
+        if (command.nextStatus === "verified") {
+          unset.verificationRejectionReason = 1;
+        }
         if (command.nextStatus === "rejected") {
+          if (command.rejectionReason !== undefined) {
+            set.verificationRejectionReason = command.rejectionReason;
+          } else {
+            unset.verificationRejectionReason = 1;
+          }
           unset.verifiedAt = 1;
           unset.verifiedBy = 1;
         }
@@ -468,6 +963,56 @@ export function createMongooseOperatorRepository(): OperatorRepository {
           set.verificationDocumentIds = command.verificationDocumentIds.map(
             toObjectId,
           );
+        }
+
+        // Re-validate the selected evidence inside this transaction and touch
+        // the documents so a concurrent soft delete produces a write conflict
+        // instead of invalidating committed evidence.
+        if (
+          command.verificationDocumentIds !== undefined &&
+          command.verificationDocumentIds.length > 0
+        ) {
+          const documentObjectIds = command.verificationDocumentIds.map(
+            toObjectId,
+          );
+          const operatorObjectId = toObjectId(command.userId);
+          // A MongoDB session must not run commands concurrently, so these
+          // counts are sequential.
+          const activeCount = await VerificationDocument.countDocuments({
+            _id: { $in: documentObjectIds },
+            operatorId: operatorObjectId,
+            deletedAt: { $exists: false },
+          })
+            .session(session)
+            .exec();
+          const medicalLicenseCount =
+            await VerificationDocument.countDocuments({
+              _id: { $in: documentObjectIds },
+              operatorId: operatorObjectId,
+              deletedAt: { $exists: false },
+              documentType: "medical_license",
+            })
+              .session(session)
+              .exec();
+          if (
+            activeCount !== documentObjectIds.length ||
+            medicalLicenseCount === 0
+          ) {
+            throw verificationEvidenceConflict();
+          }
+          await VerificationDocument.updateMany(
+            {
+              _id: { $in: documentObjectIds },
+              operatorId: operatorObjectId,
+            },
+            {
+              $set: {
+                lastReviewedAt: command.decidedAt,
+                lastReviewedBy: toObjectId(command.decidedBy),
+              },
+            },
+            { session },
+          ).exec();
         }
 
         const document = await OperatorProfile.findOneAndUpdate(
@@ -478,6 +1023,16 @@ export function createMongooseOperatorRepository(): OperatorRepository {
           {
             $set: set,
             ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
+            $push: {
+              verificationEvidenceHistory: {
+                decision: command.nextStatus,
+                documentIds: (
+                  command.verificationDocumentIds ?? []
+                ).map(toObjectId),
+                decidedAt: command.decidedAt,
+                decidedBy: toObjectId(command.decidedBy),
+              },
+            },
           },
           { returnDocument: "after", runValidators: true, session },
         ).exec();
@@ -485,6 +1040,213 @@ export function createMongooseOperatorRepository(): OperatorRepository {
         if (!document) {
           return null;
         }
+
+        await AuditLog.create([toAuditDocument(command.audit)], { session });
+        return toOperatorProfileRecord(document);
+      });
+    },
+
+    async resubmitVerification(command: VerificationResubmissionCommand) {
+      if (!isObjectIdHex(command.userId)) {
+        return null;
+      }
+
+      return withTransaction(async (session) => {
+        const document = await OperatorProfile.findOneAndUpdate(
+          {
+            userId: toObjectId(command.userId),
+            verificationStatus: "rejected",
+          },
+          {
+            $set: {
+              verificationStatus: "pending",
+              verificationSubmittedAt: command.submittedAt,
+            },
+            $unset: {
+              verificationRejectionReason: 1,
+              verifiedAt: 1,
+              verifiedBy: 1,
+            },
+          },
+          { returnDocument: "after", runValidators: true, session },
+        ).exec();
+
+        if (!document) {
+          return null;
+        }
+
+        await AuditLog.create([toAuditDocument(command.audit)], { session });
+        return toOperatorProfileRecord(document);
+      });
+    },
+
+    async submitBmdcRegistration(
+      command: BmdcRegistrationSubmitCommand,
+    ): Promise<BmdcRegistrationSubmitResult> {
+      if (!isObjectIdHex(command.userId)) {
+        return "missing-profile";
+      }
+
+      try {
+        return await withTransaction(async (session) => {
+          // Any prior BM&DC evidence decision is cleared because the number
+          // changed; review history remains append-only.
+          const document = await OperatorProfile.findOneAndUpdate(
+            { userId: toObjectId(command.userId) },
+            {
+              $set: {
+                bmdcRegistrationNumber: command.normalizedNumber,
+                bmdcRegistrationNumberOriginal: command.originalNumber,
+                bmdcConfirmationStatus: "pending",
+              },
+              $unset: {
+                bmdcEvidenceSource: 1,
+                bmdcEvidenceType: 1,
+                bmdcEvidenceDocumentIds: 1,
+                bmdcConfirmedAt: 1,
+                bmdcConfirmedBy: 1,
+                bmdcRejectionReason: 1,
+              },
+            },
+            { returnDocument: "after", runValidators: true, session },
+          ).exec();
+
+          if (!document) {
+            return "missing-profile";
+          }
+
+          await AuditLog.create([toAuditDocument(command.audit)], { session });
+          return "updated";
+        });
+      } catch (error) {
+        // The partial unique index on bmdcRegistrationNumber is the final
+        // guard against concurrent duplicate active claims.
+        if (isDuplicateKeyError(error)) {
+          return "duplicate";
+        }
+        throw error;
+      }
+    },
+
+    async recordBmdcDecision(command: BmdcDecisionCommand) {
+      if (!isObjectIdHex(command.userId)) {
+        return null;
+      }
+
+      return withTransaction(async (session) => {
+        const documentObjectIds = command.documentIds.map(toObjectId);
+        const operatorObjectId = toObjectId(command.userId);
+
+        // Sequential commands: a MongoDB session must not run operations
+        // concurrently. Re-check the private evidence inside the transaction
+        // and touch it so a concurrent soft delete causes a write conflict.
+        const activeCount = await VerificationDocument.countDocuments({
+          _id: { $in: documentObjectIds },
+          operatorId: operatorObjectId,
+          deletedAt: { $exists: false },
+        })
+          .session(session)
+          .exec();
+        if (activeCount !== documentObjectIds.length) {
+          throw verificationEvidenceConflict();
+        }
+        if (
+          command.nextStatus === "officially_confirmed" &&
+          (!isAuthoritativeBmdcEvidenceSource(command.evidenceSource) ||
+            !isAuthoritativeBmdcEvidenceType(command.evidenceType))
+        ) {
+          throw verificationEvidenceConflict();
+        }
+        if (command.nextStatus === "officially_confirmed") {
+          const authoritativeCount =
+            await VerificationDocument.countDocuments({
+              _id: { $in: documentObjectIds },
+              operatorId: operatorObjectId,
+              deletedAt: { $exists: false },
+              documentType: { $in: [...BMDC_AUTHORITATIVE_DOCUMENT_TYPES] },
+            })
+              .session(session)
+              .exec();
+          if (authoritativeCount === 0) {
+            throw verificationEvidenceConflict();
+          }
+        }
+
+        const set: Record<string, unknown> = {
+          bmdcConfirmationStatus: command.nextStatus,
+          bmdcEvidenceSource: command.evidenceSource,
+          bmdcEvidenceType: command.evidenceType,
+          bmdcEvidenceDocumentIds: documentObjectIds,
+        };
+        const unset: Record<string, 1> = {};
+        if (command.nextStatus === "officially_confirmed") {
+          if (
+            command.confirmedAt === undefined ||
+            !isObjectIdHex(command.decidedBy)
+          ) {
+            throw new Error(
+              "Official BM&DC confirmation requires confirmedAt and decidedBy.",
+            );
+          }
+          set.bmdcConfirmedAt = command.confirmedAt;
+          set.bmdcConfirmedBy = toObjectId(command.decidedBy);
+          unset.bmdcRejectionReason = 1;
+        } else {
+          unset.bmdcConfirmedAt = 1;
+          unset.bmdcConfirmedBy = 1;
+        }
+        if (command.nextStatus === "rejected") {
+          if (command.reason !== undefined) {
+            set.bmdcRejectionReason = command.reason;
+          } else {
+            unset.bmdcRejectionReason = 1;
+          }
+        } else {
+          unset.bmdcRejectionReason = 1;
+        }
+
+        const document = await OperatorProfile.findOneAndUpdate(
+          {
+            userId: operatorObjectId,
+            ...bmdcStatusMatch(command.expectedStatus),
+          },
+          {
+            $set: set,
+            ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
+            $push: {
+              bmdcReviewHistory: {
+                decision: command.decision,
+                evidenceSource: command.evidenceSource,
+                evidenceType: command.evidenceType,
+                documentIds: documentObjectIds,
+                decidedAt: command.decidedAt,
+                decidedBy: toObjectId(command.decidedBy),
+                ...(command.reason !== undefined
+                  ? { reason: command.reason }
+                  : {}),
+              },
+            },
+          },
+          { returnDocument: "after", runValidators: true, session },
+        ).exec();
+
+        if (!document) {
+          return null;
+        }
+
+        await VerificationDocument.updateMany(
+          {
+            _id: { $in: documentObjectIds },
+            operatorId: operatorObjectId,
+          },
+          {
+            $set: {
+              lastReviewedAt: command.decidedAt,
+              lastReviewedBy: toObjectId(command.decidedBy),
+            },
+          },
+          { session },
+        ).exec();
 
         await AuditLog.create([toAuditDocument(command.audit)], { session });
         return toOperatorProfileRecord(document);

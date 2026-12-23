@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import { z } from "zod";
 
 import { AppError } from "../utils/appError.js";
+import { MONGODB_DB_NAME_DEFAULT, mongodbDbNameSchema } from "./mongoDbName.js";
 
 dotenv.config({ quiet: true });
 
@@ -18,6 +19,8 @@ const envSchema = z.object({
     .refine((value) => /^mongodb(\+srv)?:\/\/\S+$/.test(value), {
       message: "MONGODB_URI must start with mongodb:// or mongodb+srv://",
     }),
+  // Explicit database selection; overrides any path in MONGODB_URI.
+  MONGODB_DB_NAME: mongodbDbNameSchema.default(MONGODB_DB_NAME_DEFAULT),
 });
 
 export type AppConfig = Readonly<{
@@ -25,6 +28,7 @@ export type AppConfig = Readonly<{
   port: number;
   trustProxyHops: number;
   mongodbUri: string;
+  mongodbDbName: string;
   isProduction: boolean;
 }>;
 
@@ -52,6 +56,7 @@ function loadConfig(rawEnv: NodeJS.ProcessEnv = process.env): AppConfig {
     port: parsed.data.PORT,
     trustProxyHops: parsed.data.TRUST_PROXY_HOPS,
     mongodbUri: parsed.data.MONGODB_URI,
+    mongodbDbName: parsed.data.MONGODB_DB_NAME,
     isProduction: parsed.data.NODE_ENV === "production",
   });
 }

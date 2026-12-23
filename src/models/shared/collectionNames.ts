@@ -14,6 +14,7 @@ export const COLLECTION_NAMES = {
   scheduleLocks: "schedule_locks",
   appointments: "appointments",
   payments: "payments",
+  paymentRecoveries: "payment_recoveries",
   refunds: "refunds",
   reviews: "reviews",
   favorites: "favorites",

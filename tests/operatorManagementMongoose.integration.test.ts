@@ -675,11 +675,20 @@ describe("Mongoose operator management integration", () => {
     const admin = await createAdmin();
     const departmentId = await createDepartment();
     const operator = await createOperator({ departmentId });
+    const licenseId = await createVerificationDocument({
+      operatorId: operator.userId,
+    });
 
     const approved = await request(
       "PATCH",
       `/api/v1/admin/operators/${operator.userId.toHexString()}/verification`,
-      { token: admin.token, body: { decision: "verified" } },
+      {
+        token: admin.token,
+        body: {
+          decision: "verified",
+          verificationDocumentIds: [licenseId.toHexString()],
+        },
+      },
     );
     expect(approved.status).toBe(200);
 
@@ -1132,5 +1141,287 @@ describe("Mongoose operator management integration", () => {
         token: operator.token,
       })).status,
     ).toBe(200);
+  });
+
+  it("persists a rejection reason and resubmits a rejected application to pending", async () => {
+    const admin = await createAdmin();
+    const departmentId = await createDepartment();
+    const operator = await createOperator({ departmentId });
+
+    const rejected = await request(
+      "PATCH",
+      `/api/v1/admin/operators/${operator.userId.toHexString()}/verification`,
+      {
+        token: admin.token,
+        body: {
+          decision: "rejected",
+          reason: "Synthetic unreadable license",
+        },
+      },
+    );
+    expect(rejected.status).toBe(200);
+
+    const rejectedProfile = await OperatorProfile.findById(operator.profileId)
+      .lean()
+      .exec();
+    expect(rejectedProfile?.verificationStatus).toBe("rejected");
+    expect(rejectedProfile?.verificationRejectionReason).toBe(
+      "Synthetic unreadable license",
+    );
+
+    const resubmitted = await request(
+      "POST",
+      "/api/v1/operators/me/verification/resubmit",
+      { token: operator.token, body: {} },
+    );
+    expect(resubmitted.status).toBe(200);
+
+    const pendingProfile = await OperatorProfile.findById(operator.profileId)
+      .lean()
+      .exec();
+    expect(pendingProfile?.verificationStatus).toBe("pending");
+    expect(pendingProfile?.verificationRejectionReason).toBeUndefined();
+    expect(pendingProfile?.verifiedAt).toBeUndefined();
+    expect(pendingProfile?.verifiedBy).toBeUndefined();
+    expect(pendingProfile?.verificationSubmittedAt).toBeInstanceOf(Date);
+
+    const audits = await AuditLog.find({ entityType: "OperatorProfile" })
+      .sort({ createdAt: 1, _id: 1 })
+      .lean()
+      .exec();
+    expect(audits.map((entry) => entry.action)).toEqual([
+      "operator.verification.rejected",
+      "operator.verification.resubmitted",
+    ]);
+  });
+
+  it("preserves decision evidence and blocks deletion of reviewed credentials", async () => {
+    const admin = await createAdmin();
+    const departmentId = await createDepartment();
+    const operator = await createOperator({ departmentId });
+    const licenseId = await createVerificationDocument({
+      operatorId: operator.userId,
+    });
+
+    const approved = await request(
+      "PATCH",
+      `/api/v1/admin/operators/${operator.userId.toHexString()}/verification`,
+      {
+        token: admin.token,
+        body: {
+          decision: "verified",
+          verificationDocumentIds: [licenseId.toHexString()],
+        },
+      },
+    );
+    expect(approved.status).toBe(200);
+
+    const approvedProfile = await OperatorProfile.findById(operator.profileId)
+      .lean()
+      .exec();
+    expect(approvedProfile?.verificationEvidenceHistory).toHaveLength(1);
+    expect(
+      approvedProfile?.verificationEvidenceHistory[0]?.documentIds.map(
+        String,
+      ),
+    ).toEqual([licenseId.toHexString()]);
+
+    // A later rejection with different evidence replaces the current profile
+    // reference, but the append-only history still keeps the approved license.
+    const secondLicenseId = await createVerificationDocument({
+      operatorId: operator.userId,
+    });
+    const rejected = await request(
+      "PATCH",
+      `/api/v1/admin/operators/${operator.userId.toHexString()}/verification`,
+      {
+        token: admin.token,
+        body: {
+          decision: "rejected",
+          reason: "Synthetic re-review",
+          verificationDocumentIds: [secondLicenseId.toHexString()],
+        },
+      },
+    );
+    expect(rejected.status).toBe(200);
+
+    const unreferencedId = await createVerificationDocument({
+      operatorId: operator.userId,
+    });
+    expect(
+      (
+        await request(
+          "DELETE",
+          `/api/v1/operators/me/verification-documents/${unreferencedId.toHexString()}`,
+          { token: operator.token },
+        )
+      ).status,
+    ).toBe(200);
+
+    expectError(
+      await request(
+        "DELETE",
+        `/api/v1/operators/me/verification-documents/${licenseId.toHexString()}`,
+        { token: operator.token },
+      ),
+      409,
+      "VERIFICATION_DOCUMENT_IN_USE",
+    );
+
+    const after = await OperatorProfile.findById(operator.profileId)
+      .lean()
+      .exec();
+    expect(
+      after?.verificationEvidenceHistory[0]?.documentIds.map(String),
+    ).toEqual([licenseId.toHexString()]);
+  });
+
+  it("serializes an approval decision against a concurrent document deletion", async () => {
+    const admin = await createAdmin();
+    const departmentId = await createDepartment();
+    const operator = await createOperator({ departmentId });
+    const licenseId = await createVerificationDocument({
+      operatorId: operator.userId,
+    });
+
+    const [approval, deletion] = await Promise.all([
+      request(
+        "PATCH",
+        `/api/v1/admin/operators/${operator.userId.toHexString()}/verification`,
+        {
+          token: admin.token,
+          body: {
+            decision: "verified",
+            verificationDocumentIds: [licenseId.toHexString()],
+          },
+        },
+      ),
+      request(
+        "DELETE",
+        `/api/v1/operators/me/verification-documents/${licenseId.toHexString()}`,
+        { token: operator.token },
+      ),
+    ]);
+
+    // Exactly one operation wins; the loser observes the committed state and
+    // fails with a client error (validation, conflict, or in-use).
+    const statuses = [approval.status, deletion.status];
+    expect(statuses.filter((status) => status === 200)).toHaveLength(1);
+    expect([400, 409]).toContain(statuses.find((status) => status !== 200));
+
+    const profile = await OperatorProfile.findById(operator.profileId)
+      .lean()
+      .exec();
+    const document = await VerificationDocument.findById(licenseId)
+      .lean()
+      .exec();
+    if (approval.status === 200) {
+      expect(profile?.verificationStatus).toBe("verified");
+      expect(document?.deletedAt).toBeUndefined();
+    } else {
+      expect(profile?.verificationStatus).toBe("pending");
+      expect(document?.deletedAt).toBeInstanceOf(Date);
+    }
+  });
+
+  it("persists provenance and admin directory history, gates real discovery, and invalidates on claim changes", async () => {
+    const admin = await createAdmin();
+    const departmentId = await createDepartment();
+    const operator = await createOperator({
+      departmentId,
+      verificationStatus: "verified",
+    });
+    const sourceReferences = [
+      {
+        field: "name",
+        claimKey: `Synthetic Operator ${sequence}`,
+        sourceType: "hospital_website",
+        sourceUrl: "https://hospital.example.test/doctors/profile",
+        checkedAt: "2026-12-01T10:00:00Z",
+        pageLocator: "Doctor profile heading",
+      },
+      {
+        field: "departmentId",
+        claimKey: departmentId.toHexString(),
+        sourceType: "hospital_website",
+        sourceUrl: "https://hospital.example.test/doctors/profile/specialty",
+        checkedAt: "2026-12-01T10:00:00Z",
+        pageLocator: "Specialty section",
+      },
+    ];
+
+    const submittedIds: string[] = [];
+    for (const source of sourceReferences) {
+      const submitted = await request("POST", "/api/v1/operators/me/provenance", {
+        token: operator.token,
+        body: source,
+      });
+      expect(submitted.status).toBe(201);
+      const payload = submitted.body as {
+        data: { profile: { profileProvenance: Array<{ id: string }> } };
+      };
+      submittedIds.push(payload.data.profile.profileProvenance.at(-1)!.id);
+    }
+
+    for (const sourceId of submittedIds) {
+      const accepted = await request(
+        "PATCH",
+        `/api/v1/admin/operators/${operator.userId.toHexString()}/provenance/${sourceId}`,
+        {
+          token: admin.token,
+          body: { decision: "accepted", reason: "Compared to current institutional source." },
+        },
+      );
+      expect(accepted.status).toBe(200);
+    }
+
+    const directoryApproval = await request(
+      "PATCH",
+      `/api/v1/admin/operators/${operator.userId.toHexString()}/directory-review`,
+      {
+        token: admin.token,
+        body: {
+          decision: "approved",
+          duplicateCheckCompleted: false,
+          reason: "No possible duplicate was returned; source claims reviewed.",
+        },
+      },
+    );
+    expect(directoryApproval.status).toBe(200);
+
+    const persisted = await OperatorProfile.findById(operator.profileId)
+      .select("+profileProvenance +directoryReviewHistory +directoryReviewedBy +directoryReviewReason")
+      .lean()
+      .exec();
+    expect(persisted?.directoryRecordType).toBe("real");
+    expect(persisted?.directoryReviewStatus).toBe("approved");
+    expect(persisted?.directoryReviewedBy?.toString()).toBe(admin.id.toString());
+    expect(persisted?.directoryReviewHistory).toHaveLength(1);
+    expect(persisted?.profileProvenance).toHaveLength(2);
+    expect(persisted?.profileProvenance?.every((source) => source.reviewStatus === "accepted")).toBe(true);
+    expect(persisted?.profileProvenance?.every((source) => source.reviewHistory.length === 1)).toBe(true);
+    expect(persisted?.bmdcConfirmationStatus).toBe("not_submitted");
+
+    const visible = await request("GET", "/api/v1/operators?limit=50");
+    expect(visible.status).toBe(200);
+    expect(visible.text).toContain(operator.userId.toHexString());
+    expect(visible.text).toContain('"directoryRecordType":"real"');
+    expect(visible.text).not.toContain("hospital.example.test");
+
+    const changed = await request("PATCH", "/api/v1/operators/me", {
+      token: operator.token,
+      body: { professionalTitle: "Consultant" },
+    });
+    expect(changed.status).toBe(200);
+    const afterChange = await OperatorProfile.findById(operator.profileId)
+      .select("+directoryReviewHistory +directoryReviewedBy +directoryReviewReason")
+      .lean()
+      .exec();
+    expect(afterChange?.directoryRecordType).toBe("real");
+    expect(afterChange?.directoryReviewStatus).toBe("pending");
+    expect(afterChange?.directoryReviewHistory).toHaveLength(1);
+    expect(afterChange?.bmdcConfirmationStatus).toBe("not_submitted");
+    const hidden = await request("GET", "/api/v1/operators?limit=50");
+    expect(hidden.text).not.toContain(operator.userId.toHexString());
   });
 });

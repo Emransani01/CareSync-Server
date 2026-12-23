@@ -46,7 +46,7 @@ async function shutdown(signal: NodeJS.Signals, server: Server): Promise<void> {
 }
 
 async function start(): Promise<void> {
-  await connectDatabase(config.mongodbUri);
+  await connectDatabase(config.mongodbUri, { dbName: config.mongodbDbName });
 
   const app = createApp({ trustProxyHops: config.trustProxyHops });
   const server = app.listen(config.port, () => {

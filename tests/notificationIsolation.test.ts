@@ -6,6 +6,7 @@ import { PaymentService } from "../src/payments/paymentService.js";
 import { ScheduleLockService } from "../src/scheduling/scheduleLockService.js";
 import { FakeStripeGateway } from "./helpers/fakeStripeGateway.js";
 import { InMemoryAppointmentRepository } from "./helpers/inMemoryAppointmentRepository.js";
+import { InMemoryPaymentRecoveryRepository } from "./helpers/inMemoryPaymentRecoveryRepository.js";
 import { InMemoryPaymentRepository } from "./helpers/inMemoryPaymentRepository.js";
 import { InMemorySchedulingRepository } from "./helpers/inMemorySchedulingRepository.js";
 
@@ -88,6 +89,7 @@ describe("notification failure isolation", () => {
       appointmentRepository,
       appointmentService,
       gateway,
+      recoveries: new InMemoryPaymentRecoveryRepository(now),
       notifier: throwingNotifier,
       now,
     });

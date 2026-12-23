@@ -74,6 +74,43 @@ export function createAdminOperatorsRouter(
     }),
   );
 
+  router.patch(
+    "/:operatorId/provenance/:sourceId",
+    asyncRoute(async (request, response) => {
+      const operator = await adminService.decideProfileProvenance(
+        adminActor(request),
+        request.params.operatorId,
+        request.params.sourceId,
+        request.body,
+      );
+      response.status(200).json({ success: true, data: { operator } });
+    }),
+  );
+
+  router.patch(
+    "/:operatorId/directory-review",
+    asyncRoute(async (request, response) => {
+      const operator = await adminService.decideDirectoryReview(
+        adminActor(request),
+        request.params.operatorId,
+        request.body,
+      );
+      response.status(200).json({ success: true, data: { operator } });
+    }),
+  );
+
+  router.patch(
+    "/:operatorId/bmdc/confirmation",
+    asyncRoute(async (request, response) => {
+      const operator = await adminService.decideBmdcConfirmation(
+        adminActor(request),
+        request.params.operatorId,
+        request.body,
+      );
+      response.status(200).json({ success: true, data: { operator } });
+    }),
+  );
+
   router.post(
     "/:operatorId/suspend",
     asyncRoute(async (request, response) => {

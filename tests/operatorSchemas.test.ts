@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   accountActionSchema,
+  addOperatorProfileProvenanceSchema,
+  directoryReviewDecisionSchema,
+  profileProvenanceDecisionSchema,
   clinicAssociationParamsSchema,
   operatorListQuerySchema,
   operatorProfileUpdateSchema,
@@ -31,6 +34,8 @@ describe("operator profile update schema", () => {
       qualifications: ["MBBS", "FCPS Cardiology"],
       experienceYears: 12,
       departmentId: OBJECT_ID,
+      professionalTitle: "  Consultant  ",
+      specialtyDepartmentIds: [new Types.ObjectId().toHexString()],
     });
     expect(parsed.success).toBe(true);
     if (parsed.success) {
@@ -43,6 +48,8 @@ describe("operator profile update schema", () => {
       expect(parsed.data.qualifications).toEqual(["MBBS", "FCPS Cardiology"]);
       expect(parsed.data.experienceYears).toBe(12);
       expect(parsed.data.departmentId).toBe(OBJECT_ID);
+      expect(parsed.data.professionalTitle).toBe("Consultant");
+      expect(parsed.data.specialtyDepartmentIds).toHaveLength(1);
     }
   });
 
@@ -247,5 +254,61 @@ describe("account action and query schemas", () => {
       clinicAssociationParamsSchema.safeParse({ operatorId: OBJECT_ID })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("profile provenance and real directory review schemas", () => {
+  const validSource = {
+    field: "name",
+    claimKey: "Synthetic Doctor",
+    sourceType: "hospital_website",
+    sourceUrl: "https://hospital.example.test/doctors/synthetic",
+    checkedAt: "2026-12-01T10:00:00Z",
+    pageLocator: "Doctor profile heading",
+  };
+
+  it("accepts HTTPS source references with an explicit date and locator", () => {
+    expect(addOperatorProfileProvenanceSchema.safeParse(validSource).success).toBe(true);
+  });
+
+  it("rejects insecure, credential-bearing, malformed, or incomplete source references", () => {
+    for (const sourceUrl of [
+      "http://hospital.example.test/profile",
+      "https://user:pass@hospital.example.test/profile",
+      "javascript:alert(1)",
+    ]) {
+      expect(
+        addOperatorProfileProvenanceSchema.safeParse({ ...validSource, sourceUrl })
+          .success,
+      ).toBe(false);
+    }
+    expect(
+      addOperatorProfileProvenanceSchema.safeParse({
+        ...validSource,
+        checkedAt: "2026-12-01T10:00:00",
+      }).success,
+    ).toBe(false);
+    expect(
+      addOperatorProfileProvenanceSchema.safeParse({
+        ...validSource,
+        publish: true,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires reasons for rejected, conflicting, stale, and directory decisions", () => {
+    expect(
+      profileProvenanceDecisionSchema.safeParse({ decision: "accepted" }).success,
+    ).toBe(true);
+    for (const decision of ["rejected", "conflict", "stale"] as const) {
+      expect(profileProvenanceDecisionSchema.safeParse({ decision }).success).toBe(false);
+    }
+    expect(directoryReviewDecisionSchema.safeParse({ decision: "approved" }).success).toBe(false);
+    expect(
+      directoryReviewDecisionSchema.safeParse({
+        decision: "approved",
+        reason: "Sources inspected",
+      }).success,
+    ).toBe(true);
   });
 });

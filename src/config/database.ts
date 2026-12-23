@@ -45,10 +45,22 @@ export function getDatabaseConnectionState(): DatabaseConnectionState {
   return CONNECTION_STATES[mongoose.connection.readyState] ?? "unknown";
 }
 
-export async function connectDatabase(uri: string): Promise<void> {
+export interface ConnectDatabaseOptions {
+  /**
+   * Explicit database name. Callers pass the validated configuration value;
+   * tests omit it so their isolated URI database names remain authoritative.
+   */
+  dbName?: string;
+}
+
+export async function connectDatabase(
+  uri: string,
+  options: ConnectDatabaseOptions = {},
+): Promise<void> {
   try {
     await mongoose.connect(uri, {
       serverSelectionTimeoutMS: 10_000,
+      ...(options.dbName ? { dbName: options.dbName } : {}),
     });
 
     console.log("\x1b[32m%s\x1b[0m", "✓ MongoDB connected successfully");

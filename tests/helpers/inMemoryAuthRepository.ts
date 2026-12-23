@@ -45,6 +45,10 @@ export class InMemoryAuthRepository implements AuthRepository {
   private readonly users = new Map<string, AuthUserRecord>();
   private readonly sessions = new Map<string, RefreshSessionRecord>();
   private readonly profiles = new Map<string, CreateOperatorProfileInput>();
+  private readonly departments = new Map<
+    string,
+    { id: string; name: string; isActive: boolean }
+  >();
   private readonly now: () => Date;
 
   public readonly deletedUserIds: string[] = [];
@@ -161,6 +165,29 @@ export class InMemoryAuthRepository implements AuthRepository {
       throw new Error("Synthetic operator profile failure");
     }
     this.profiles.set(input.userId, { ...input });
+  }
+
+  async findActiveDepartmentById(
+    departmentId: string,
+  ): Promise<{ id: string; name: string } | null> {
+    const department = this.departments.get(departmentId.toLowerCase());
+    return department && department.isActive
+      ? { id: department.id, name: department.name }
+      : null;
+  }
+
+  addDepartment(input: {
+    id?: string;
+    name: string;
+    isActive?: boolean;
+  }): string {
+    const id = (input.id ?? new Types.ObjectId().toHexString()).toLowerCase();
+    this.departments.set(id, {
+      id,
+      name: input.name,
+      isActive: input.isActive ?? true,
+    });
+    return id;
   }
 
   async linkGoogleAccount(

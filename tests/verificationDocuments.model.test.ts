@@ -82,6 +82,8 @@ describe("VerificationDocument model registration and conventions", () => {
         "sizeBytes",
         "checksumSha256",
         "fileName",
+        "lastReviewedAt",
+        "lastReviewedBy",
         "deletedAt",
         "_id",
         "createdAt",

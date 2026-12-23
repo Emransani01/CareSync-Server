@@ -111,7 +111,11 @@ describe("Payment model registration and conventions", () => {
 
     expect(
       indexes.find(([fields]) => "appointmentId" in fields)?.[1],
-    ).toMatchObject({ name: "idx_payments_appointment" });
+    ).toMatchObject({
+      name: "uniq_payments_one_pending_per_appointment",
+      unique: true,
+      partialFilterExpression: { status: "pending" },
+    });
     expect(
       indexes.find(
         ([fields]) =>

@@ -254,6 +254,19 @@ describe("SchedulingService availability rules", () => {
       400,
       "VALIDATION_ERROR",
     );
+
+    // Association is not enough: an unverified clinic is rejected too.
+    const profile = context.repository.profiles.get(context.operatorId);
+    expect(profile).toBeDefined();
+    profile?.clinicIds.push(context.unverifiedClinicId);
+    await expectAppError(
+      context.service.createAvailabilityRule(
+        context.operatorId,
+        ruleInput(context, { clinicId: context.unverifiedClinicId }),
+      ),
+      400,
+      "VALIDATION_ERROR",
+    );
   });
 
   it("validates window and duration configuration", async () => {

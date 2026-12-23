@@ -2,7 +2,9 @@
 import express, { type Express } from "express";
 
 import { AccountAdminService } from "./accounts/accountAdminService.js";
-import type { AccountAdminRepository } from "./accounts/accountRepository.js";
+import { ClinicAdminService } from "./clinics/clinicService.js";
+import type { ClinicRepository } from "./clinics/clinicRepository.js";
+import { createMongooseClinicRepository } from "./clinics/mongooseClinicRepository.js";import type { AccountAdminRepository } from "./accounts/accountRepository.js";
 import { createMongooseAccountAdminRepository } from "./accounts/mongooseAccountRepository.js";
 import { AIConversationService } from "./ai/aiConversationService.js";
 import type { AIConversationRepository } from "./ai/aiConversationRepository.js";
@@ -20,6 +22,7 @@ import { createMongooseMedicalDocumentRepository } from "./documents/mongooseMed
 import type { PrivateStorageProvider } from "./documents/privateStorageProvider.js";
 import { createAIConversationsRouter } from "./routes/ai.routes.js";
 import { createAdminAccountsRouter } from "./routes/adminAccounts.routes.js";
+import { createAdminClinicsRouter } from "./routes/adminClinics.routes.js";
 import { createAdminAuditLogsRouter } from "./routes/adminAudit.routes.js";
 import { createMedicalDocumentsRouter } from "./routes/medicalDocuments.routes.js";
 import { createMongooseNotificationRepository } from "./notifications/mongooseNotificationRepository.js";
@@ -37,6 +40,7 @@ import {
   createAdminAnalyticsRouter,
   createOperatorAnalyticsRouter,
 } from "./routes/analytics.routes.js";
+import { createAdminPaymentsRouter } from "./routes/adminPayments.routes.js";
 import { createAdminTransactionsRouter } from "./routes/adminTransactions.routes.js";
 import { createMongooseAppointmentRepository } from "./appointments/mongooseAppointmentRepository.js";
 import type { AppointmentRepository } from "./appointments/appointmentRepository.js";
@@ -62,11 +66,15 @@ import { authConfig, type AuthConfig } from "./config/auth.js";
 import { loadAIConfig, type AIConfig } from "./config/ai.js";
 import { loadImgbbConfig, type ImgbbConfig } from "./config/imgbb.js";
 import { loadStripeConfig, type StripeConfig } from "./config/stripe.js";
+import type { DepartmentRepository } from "./departments/departmentRepository.js";
+import { DepartmentAdminService } from "./departments/departmentService.js";
+import { createMongooseDepartmentRepository } from "./departments/mongooseDepartmentRepository.js";
 import type { DiscoveryRepository } from "./discovery/discoveryRepository.js";
 import { DiscoveryService } from "./discovery/discoveryService.js";
 import { createMongooseDiscoveryRepository } from "./discovery/mongooseDiscoveryRepository.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { notFound } from "./middleware/notFound.js";
+import { createRequireVerifiedOperatorMiddleware } from "./middleware/requireVerifiedOperator.js";
 import { OperatorAdminService } from "./operators/operatorAdminService.js";
 import type { OperatorRepository } from "./operators/operatorRepository.js";
 import { OperatorProfileService } from "./operators/operatorProfileService.js";
@@ -74,6 +82,9 @@ import { createMongooseOperatorRepository } from "./operators/mongooseOperatorRe
 import type { PaymentGateway } from "./payments/paymentGateway.js";
 import type { PaymentRepository } from "./payments/paymentRepository.js";
 import { PaymentService } from "./payments/paymentService.js";
+import type { PaymentRecoveryRepository } from "./payments/paymentRecoveryRepository.js";
+import { createMongoosePaymentRecoveryRepository } from "./payments/mongoosePaymentRecoveryRepository.js";
+import { PaymentRecoveryService } from "./payments/paymentRecoveryService.js";
 import { StripePaymentGateway } from "./payments/stripePaymentGateway.js";
 import { createMongoosePaymentRepository } from "./payments/mongoosePaymentRepository.js";
 import { createMongooseFavoriteRepository } from "./favorites/mongooseFavoriteRepository.js";
@@ -97,6 +108,7 @@ import {
   createCorsMiddleware,
   createHelmetMiddleware,
 } from "./middleware/security.js";
+import { createAdminDepartmentsRouter } from "./routes/adminDepartments.routes.js";
 import { createAdminOperatorsRouter } from "./routes/adminOperators.routes.js";
 import { createAdminRefundsRouter } from "./routes/adminRefunds.routes.js";
 import {
@@ -122,6 +134,7 @@ import { createAuthRouter } from "./routes/auth.routes.js";
 import { createClinicsRouter } from "./routes/clinics.routes.js";
 import { createDepartmentsRouter } from "./routes/departments.routes.js";
 import { healthRouter } from "./routes/health.routes.js";
+import { createLocationsRouter } from "./routes/locations.routes.js";
 import { createOperatorsRouter } from "./routes/operators.routes.js";
 import {
   createPaymentsRouter,
@@ -174,6 +187,8 @@ export interface CreateAppOptions {
   paymentRepository?: PaymentRepository;
   paymentService?: PaymentService;
   paymentGateway?: PaymentGateway;
+  paymentRecoveryRepository?: PaymentRecoveryRepository;
+  paymentRecoveryService?: PaymentRecoveryService;
   refundRepository?: RefundRepository;
   refundService?: RefundService;
   refundGateway?: RefundGateway;
@@ -201,6 +216,10 @@ export interface CreateAppOptions {
   auditLogService?: AuditLogService;
   accountAdminRepository?: AccountAdminRepository;
   accountAdminService?: AccountAdminService;
+  clinicRepository?: ClinicRepository;
+  clinicService?: ClinicAdminService;
+  departmentRepository?: DepartmentRepository;
+  departmentService?: DepartmentAdminService;
   imageUploader?: ImageUploader;
   imageUploadService?: ImageUploadService;
   verificationDocumentRepository?: VerificationDocumentRepository;
@@ -280,6 +299,12 @@ export function createApp(options: CreateAppOptions = {}): Express {
     message: "Too many uploads. Please wait before trying again.",
     ...options.rateLimits?.upload,
   });
+  const verificationUploadLimiter = createApiRateLimiter({
+    limit: 20,
+    code: "UPLOAD_RATE_LIMITED",
+    message:
+      "Too many verification document uploads. Please wait before trying again.",
+  });
   const supportLimiter = createApiRateLimiter({
     limit: 60,
     code: "SUPPORT_RATE_LIMITED",
@@ -303,6 +328,9 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const operatorProfileService =
     options.operatorProfileService ??
     new OperatorProfileService({ repository: operatorRepository });
+  const requireVerifiedOperator = createRequireVerifiedOperatorMiddleware({
+    repository: operatorRepository,
+  });
   const verificationDocumentRepository =
     options.verificationDocumentRepository ??
     createMongooseVerificationDocumentRepository();
@@ -368,6 +396,15 @@ export function createApp(options: CreateAppOptions = {}): Express {
     new StripePaymentGateway({ config: getStripeConfig() });
   const paymentRepository =
     options.paymentRepository ?? createMongoosePaymentRepository();
+  const paymentRecoveryRepository =
+    options.paymentRecoveryRepository ??
+    createMongoosePaymentRecoveryRepository();
+  const paymentRecoveryService =
+    options.paymentRecoveryService ??
+    new PaymentRecoveryService({
+      repository: paymentRecoveryRepository,
+      payments: paymentRepository,
+    });
   const paymentService =
     options.paymentService ??
     new PaymentService({
@@ -375,6 +412,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       appointmentRepository,
       appointmentService,
       gateway: paymentGateway,
+      recoveries: paymentRecoveryRepository,
       notifier: notificationService,
     });
   const refundGateway =
@@ -473,6 +511,16 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const accountAdminService =
     options.accountAdminService ??
     new AccountAdminService({ repository: accountAdminRepository });
+  const departmentRepository =
+    options.departmentRepository ?? createMongooseDepartmentRepository();
+  const departmentService =
+    options.departmentService ??
+    new DepartmentAdminService({ repository: departmentRepository });
+  const clinicRepository =
+    options.clinicRepository ?? createMongooseClinicRepository();
+  const clinicService =
+    options.clinicService ??
+    new ClinicAdminService({ repository: clinicRepository });
 
   const app = express();
   app.set("trust proxy", options.trustProxyHops ?? 0);
@@ -492,6 +540,13 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use("/api/v1/documents", express.json({ limit: "4mb" }));
   // Profile image uploads accept bounded base64 image payloads.
   app.use("/api/v1/uploads", express.json({ limit: "8mb" }));
+  // Operator credential uploads carry up to 2 MB of document bytes as base64
+  // (about 2.7 MB) plus JSON overhead. This route-specific parser must run
+  // before the 1 MB global parser.
+  app.use(
+    "/api/v1/operators/me/verification-documents",
+    express.json({ limit: "4mb" }),
+  );
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
 
@@ -514,6 +569,18 @@ export function createApp(options: CreateAppOptions = {}): Express {
   app.use("/api/v1/payments", paymentLimiter);
   app.use("/api/v1/admin/refunds", refundLimiter);
   app.use("/api/v1/uploads", uploadLimiter);
+  // Only credential uploads are limited here; listing, inspection, and
+  // deletion keep the normal API/write limits.
+  app.use(
+    "/api/v1/operators/me/verification-documents",
+    (request, response, next) => {
+      if (request.method === "POST") {
+        verificationUploadLimiter(request, response, next);
+        return;
+      }
+      next();
+    },
+  );
   app.use("/api/v1/support-tickets", supportLimiter);
   app.use("/api/v1/admin/support-tickets", supportLimiter);
   app.use("/api/v1/reviews", reviewLimiter);
@@ -587,15 +654,9 @@ export function createApp(options: CreateAppOptions = {}): Express {
       schedulingService,
     }),
   );
-  app.use(
-    "/api/v1/operators/me",
-    createOperatorAppointmentsRouter({
-      authService,
-      config,
-      appointmentService,
-      paymentService,
-    }),
-  );
+  // Mounted before the verified-only operator routers: Express runs a mounted
+  // router's `use` middleware for every request under its prefix, so a pending
+  // operator must reach this application-document route first.
   app.use(
     "/api/v1/operators/me/verification-documents",
     createOperatorVerificationDocumentsRouter({
@@ -606,10 +667,21 @@ export function createApp(options: CreateAppOptions = {}): Express {
   );
   app.use(
     "/api/v1/operators/me",
+    createOperatorAppointmentsRouter({
+      authService,
+      config,
+      appointmentService,
+      paymentService,
+      requireVerifiedOperator,
+    }),
+  );
+  app.use(
+    "/api/v1/operators/me",
     createOperatorClinicalRecordsRouter({
       authService,
       config,
       clinicalRecordService,
+      requireVerifiedOperator,
     }),
   );
   app.use(
@@ -618,6 +690,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       authService,
       config,
       prescriptionService,
+      requireVerifiedOperator,
     }),
   );
   app.use(
@@ -626,6 +699,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       authService,
       config,
       consultationNoteService,
+      requireVerifiedOperator,
     }),
   );
   app.use("/api/v1/operators", createOperatorsRouter(discoveryService));
@@ -695,6 +769,14 @@ export function createApp(options: CreateAppOptions = {}): Express {
     }),
   );
   app.use(
+    "/api/v1/admin/clinics",
+    createAdminClinicsRouter({
+      authService,
+      config,
+      clinicService,
+    }),
+  );
+  app.use(
     "/api/v1/admin",
     createAdminVerificationDocumentsRouter({
       authService,
@@ -735,6 +817,14 @@ export function createApp(options: CreateAppOptions = {}): Express {
     }),
   );
   app.use(
+    "/api/v1/admin/departments",
+    createAdminDepartmentsRouter({
+      authService,
+      config,
+      departmentService,
+    }),
+  );
+  app.use(
     "/api/v1/admin/audit-logs",
     createAdminAuditLogsRouter({
       authService,
@@ -746,9 +836,12 @@ export function createApp(options: CreateAppOptions = {}): Express {
     authService,
     config,
     analyticsService,
+    requireVerifiedOperator,
   });
   app.use("/api/v1/analytics", analyticsRouter);
   // Compatibility alias for the Assignment route `/api/analytics/operator`.
+  // This mount is outside `/api/v1`, so it needs the general API limiter too.
+  app.use("/api/analytics", apiLimiter);
   app.use("/api/analytics", analyticsRouter);
   app.use(
     "/api/v1/admin/analytics",
@@ -766,8 +859,18 @@ export function createApp(options: CreateAppOptions = {}): Express {
       paymentService,
     }),
   );
+  app.use(
+    "/api/v1/admin/payments",
+    createAdminPaymentsRouter({
+      authService,
+      config,
+      paymentService,
+      recoveryService: paymentRecoveryService,
+    }),
+  );
   app.use("/api/v1/clinics", createClinicsRouter(discoveryService));
   app.use("/api/v1/departments", createDepartmentsRouter(discoveryService));
+  app.use("/api/v1/locations", createLocationsRouter());
 
   app.use(notFound);
   app.use(errorHandler);

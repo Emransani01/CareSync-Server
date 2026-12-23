@@ -1,3 +1,4 @@
+import { Types } from "mongoose";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { AppointmentService } from "../src/appointments/appointmentService.js";
@@ -1083,6 +1084,65 @@ describe("AppointmentService hold expiry and late payment guards", () => {
     // Idempotent once already expired.
     const again = await context.service.expireStaleHolds();
     expect(again).toEqual({ checked: 0, expired: 0, skipped: 0 });
+  });
+
+  it("reports the true queue total beyond the 200-item page cap", async () => {
+    const startsAt = MONDAY_0900;
+    const endsAt = MONDAY_0930;
+    for (let index = 0; index < 201; index += 1) {
+      context.repository.appointments.push({
+        id: new Types.ObjectId().toHexString(),
+        patientId: context.patientId,
+        operatorId: context.operatorId,
+        clinicId: context.clinicId,
+        departmentId: context.departmentId,
+        slotId: new Types.ObjectId().toHexString(),
+        mode: "online",
+        status: "confirmed",
+        attendance: "not_marked",
+        startsAt,
+        endsAt,
+        consultationFeePoisha: 150_000,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+    }
+
+    const queue = await context.service.getOperatorQueue(
+      context.operatorId,
+      { date: "2026-08-03" },
+    );
+    expect(queue.items).toHaveLength(200);
+    expect(queue.items.at(-1)?.queuePosition).toBe(200);
+    expect(queue.totalItems).toBe(201);
+  });
+
+  it("keeps overlapping stale-hold sweeps idempotent", async () => {
+    const slotId = context.addSlot({
+      startsAt: MONDAY_0900,
+      endsAt: MONDAY_0930,
+    });
+    const appointment = await context.service.createAppointment(
+      context.patientId,
+      { slotId, paymentMethod: "sslcommerz" },
+    );
+    context.setNow(new Date(NOW.getTime() + 10 * 60 * 1000));
+
+    const [first, second] = await Promise.all([
+      context.service.expireStaleHolds(),
+      context.service.expireStaleHolds(),
+    ]);
+    expect(first.expired + second.expired).toBe(1);
+    expect(
+      context.scheduling.audits.filter(
+        (audit) => audit.action === "appointment.hold_expired",
+      ),
+    ).toHaveLength(1);
+    const stored = await context.repository.findAppointmentById(appointment.id);
+    expect(stored?.status).toBe("cancelled");
+    expect(
+      context.scheduling.slots.find((slot) => slot.id === slotId)?.status,
+    ).toBe("available");
   });
 
   it("lazily releases an expired hold when another patient books the slot before any sweep", async () => {

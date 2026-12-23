@@ -6,8 +6,21 @@ import {
   OPERATOR_EXPERIENCE_YEARS_MAX,
   OPERATOR_QUALIFICATIONS_MAX_COUNT,
   OPERATOR_QUALIFICATION_MAX_LENGTH,
+  OPERATOR_PROFESSIONAL_TITLE_MAX_LENGTH,
+  OPERATOR_SPECIALTIES_MAX_COUNT,
+  OPERATOR_PROFILE_SOURCE_CLAIM_KEY_MAX_LENGTH,
+  OPERATOR_PROFILE_SOURCE_LOCATOR_MAX_LENGTH,
+  OPERATOR_PROFILE_SOURCE_URL_MAX_LENGTH,
+  PROFILE_PROVENANCE_REVIEW_REASON_MAX_LENGTH,
+  DOCTOR_DIRECTORY_REVIEW_REASON_MAX_LENGTH,
 } from "../models/OperatorProfile.model.js";
-import { VERIFICATION_STATUSES } from "../models/shared/enums.js";
+import {
+  BMDC_CONFIRMATION_STATUSES,
+  PROFILE_PROVENANCE_FIELDS,
+  PROFILE_PROVENANCE_SOURCE_TYPES,
+  PROFILE_PROVENANCE_REVIEW_STATUSES,
+  VERIFICATION_STATUSES,
+} from "../models/shared/enums.js";
 import { objectIdSchema, personNameSchema } from "./auth.schemas.js";
 import { avatarUrlSchema, phoneSchema } from "./profileFields.js";
 
@@ -21,6 +34,8 @@ export const OPERATOR_PROFILE_UPDATE_FIELDS = [
   "qualifications",
   "experienceYears",
   "departmentId",
+  "professionalTitle",
+  "specialtyDepartmentIds",
 ] as const;
 
 const bioSchema = z
@@ -51,6 +66,20 @@ const qualificationsSchema = z
     "Qualifications must not contain duplicates.",
   );
 
+const professionalTitleSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(OPERATOR_PROFESSIONAL_TITLE_MAX_LENGTH);
+
+const specialtyDepartmentIdsSchema = z
+  .array(objectIdSchema)
+  .max(OPERATOR_SPECIALTIES_MAX_COUNT)
+  .refine(
+    (ids) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length,
+    "Specialty department references must not contain duplicates.",
+  );
+
 const experienceYearsSchema = z
   .number()
   .int("Experience years must be an integer.")
@@ -75,6 +104,8 @@ export const operatorProfileUpdateSchema = z
     qualifications: qualificationsSchema.optional(),
     experienceYears: experienceYearsSchema.nullable().optional(),
     departmentId: objectIdSchema.optional(),
+    professionalTitle: professionalTitleSchema.nullable().optional(),
+    specialtyDepartmentIds: specialtyDepartmentIdsSchema.optional(),
   })
   .strict()
   .refine(
@@ -92,6 +123,73 @@ export const clinicAssociationParamsSchema = z
   .strict();
 
 export const operatorIdParamSchema = objectIdSchema;
+
+const httpsSourceUrlSchema = z
+  .string()
+  .trim()
+  .url()
+  .max(OPERATOR_PROFILE_SOURCE_URL_MAX_LENGTH)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }, "Source URLs must use HTTPS and must not contain embedded credentials.");
+
+export const addOperatorProfileProvenanceSchema = z
+  .object({
+    field: z.enum(PROFILE_PROVENANCE_FIELDS),
+    claimKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(OPERATOR_PROFILE_SOURCE_CLAIM_KEY_MAX_LENGTH),
+    sourceType: z.enum(PROFILE_PROVENANCE_SOURCE_TYPES),
+    sourceUrl: httpsSourceUrlSchema,
+    checkedAt: z.iso.datetime({ offset: true }),
+    pageLocator: z
+      .string()
+      .trim()
+      .min(1)
+      .max(OPERATOR_PROFILE_SOURCE_LOCATOR_MAX_LENGTH),
+  })
+  .strict();
+
+const provenanceDecisionReasonSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROFILE_PROVENANCE_REVIEW_REASON_MAX_LENGTH);
+
+export const profileProvenanceDecisionSchema = z
+  .object({
+    decision: z.enum(["accepted", "rejected", "conflict", "stale"]),
+    reason: provenanceDecisionReasonSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.decision !== "accepted" && value.reason === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["reason"],
+        message: "A reason is required for a non-acceptance source decision.",
+      });
+    }
+  });
+
+export const directoryReviewDecisionSchema = z
+  .object({
+    decision: z.enum(["approved", "rejected"]),
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .max(DOCTOR_DIRECTORY_REVIEW_REASON_MAX_LENGTH),
+    duplicateCheckCompleted: z.boolean().default(false),
+  })
+  .strict();
 
 export const verificationDecisionSchema = z
   .object({
@@ -141,6 +239,7 @@ export const accountActionSchema = z
 export const operatorListQuerySchema = z
   .object({
     verificationStatus: z.enum(VERIFICATION_STATUSES).optional(),
+    bmdcConfirmationStatus: z.enum(BMDC_CONFIRMATION_STATUSES).optional(),
     accountStatus: z.enum(["active", "suspended"]).optional(),
     page: z
       .string()
@@ -170,6 +269,15 @@ export type OperatorProfileUpdateInput = z.infer<
 >;
 export type VerificationDecisionInput = z.infer<
   typeof verificationDecisionSchema
+>;
+export type AddOperatorProfileProvenanceInput = z.infer<
+  typeof addOperatorProfileProvenanceSchema
+>;
+export type ProfileProvenanceDecisionInput = z.infer<
+  typeof profileProvenanceDecisionSchema
+>;
+export type DirectoryReviewDecisionInput = z.infer<
+  typeof directoryReviewDecisionSchema
 >;
 export type AccountActionInput = z.infer<typeof accountActionSchema>;
 export type OperatorListQuery = z.infer<typeof operatorListQuerySchema>;

@@ -43,6 +43,124 @@ function queryString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function isAllowedBrowserOrigin(origin: string, config: AuthConfig): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return false;
+    }
+    return config.corsOrigins.includes(parsed.origin);
+  } catch {
+    return false;
+  }
+}
+
+function resolveTrustedClientOrigin(
+  request: Request,
+  config: AuthConfig,
+): string | undefined {
+  const originHeader = request.header("origin")?.trim();
+  if (originHeader && isAllowedBrowserOrigin(originHeader, config)) {
+    return new URL(originHeader).origin;
+  }
+
+  const referer = request.header("referer")?.trim();
+  if (referer) {
+    try {
+      const refererOrigin = new URL(referer).origin;
+      if (isAllowedBrowserOrigin(refererOrigin, config)) {
+        return refererOrigin;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  return undefined;
+}
+
+function wantsHtml(request: Request): boolean {
+  const accept = request.header("accept") ?? "";
+  return accept.includes("text/html");
+}
+
+// Scoped COOP relaxation for the popup-completion document only. Global Helmet
+// default is same-origin, which severs window.opener for cross-origin
+// frontend->API popups (unsafe-none opener). same-origin-allow-popups does NOT
+// preserve opener when opener is unsafe-none, so this endpoint uses unsafe-none.
+const GOOGLE_CALLBACK_COOP = "unsafe-none";
+
+function sendGoogleCallbackHtml(
+  response: Response,
+  statusCode: number,
+  page: Parameters<typeof renderGoogleCallbackCompletionPage>[0],
+): void {
+  response.setHeader("Cross-Origin-Opener-Policy", GOOGLE_CALLBACK_COOP);
+  response.status(statusCode).type("html").send(
+    renderGoogleCallbackCompletionPage(page),
+  );
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderGoogleCallbackCompletionPage(input: {
+  clientOrigin?: string;
+  ok: boolean;
+  mode?: "login" | "link";
+  message: string;
+}): string {
+  const payload = {
+    type: "caresync:google-oauth",
+    ok: input.ok,
+    ...(input.mode ? { mode: input.mode } : {}),
+  };
+  const targetOrigin = input.clientOrigin
+    ? JSON.stringify(input.clientOrigin)
+    : "null";
+  const payloadJson = JSON.stringify(payload)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026");
+  const title = input.ok ? "Sign-in complete" : "Sign-in not completed";
+  const safeMessage = escapeHtml(input.message);
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow" />
+    <title>${escapeHtml(title)}</title>
+  </head>
+  <body>
+    <p>${safeMessage}</p>
+    <script>
+      (function () {
+        var payload = ${payloadJson};
+        var targetOrigin = ${targetOrigin};
+        try {
+          if (window.opener && targetOrigin) {
+            window.opener.postMessage(payload, targetOrigin);
+          }
+        } catch (e) {}
+        try { window.close(); } catch (e) {}
+      })();
+    </script>
+  </body>
+</html>`;
+}
+
 function sendAuthResult(
   response: Response,
   statusCode: number,
@@ -195,9 +313,15 @@ export function createAuthRouter(
   router.get(
     "/google/start",
     rateLimiter,
-    asyncRoute(async (_request, response) => {
-      const authorization = googleOAuthService.createLoginRequest();
+    asyncRoute(async (request, response) => {
+      const clientOrigin = resolveTrustedClientOrigin(request, config);
+      const authorization = googleOAuthService.createLoginRequest(clientOrigin);
       setOAuthStateCookie(response, authorization.signedState, config);
+      // Scoped COOP relaxation: this endpoint is the popup's first navigation
+      // (opened cross-origin by a frontend with default unsafe-none COOP). The
+      // global Helmet same-origin COOP would sever window.opener before the
+      // callback page can postMessage back.
+      response.setHeader("Cross-Origin-Opener-Policy", GOOGLE_CALLBACK_COOP);
       response.redirect(302, authorization.authorizationUrl);
     }),
   );
@@ -210,8 +334,10 @@ export function createAuthRouter(
       if (!request.auth) {
         throw new AppError(401, "AUTH_REQUIRED", "Authentication is required.");
       }
+      const clientOrigin = resolveTrustedClientOrigin(request, config);
       const authorization = googleOAuthService.createLinkRequest(
         request.auth.userId,
+        clientOrigin,
       );
       setOAuthStateCookie(response, authorization.signedState, config);
       response.status(200).json({
@@ -227,21 +353,30 @@ export function createAuthRouter(
     "/google/callback",
     rateLimiter,
     asyncRoute(async (request, response) => {
+      const html = wantsHtml(request);
       const error = queryString(request.query.error);
       if (error) {
         clearOAuthStateCookie(response, config);
-        if (error === "access_denied") {
-          throw new AppError(
-            400,
-            "AUTH_OAUTH_DENIED",
-            "Google sign-in was cancelled.",
-          );
+        const appError =
+          error === "access_denied"
+            ? new AppError(
+                400,
+                "AUTH_OAUTH_DENIED",
+                "Google sign-in was cancelled.",
+              )
+            : new AppError(
+                400,
+                "AUTH_OAUTH_CALLBACK_INVALID",
+                "OAuth callback failed.",
+              );
+        if (html) {
+          sendGoogleCallbackHtml(response, appError.statusCode, {
+            ok: false,
+            message: appError.message,
+          });
+          return;
         }
-        throw new AppError(
-          400,
-          "AUTH_OAUTH_CALLBACK_INVALID",
-          "OAuth callback failed.",
-        );
+        throw appError;
       }
 
       const code = queryString(request.query.code);
@@ -251,14 +386,60 @@ export function createAuthRouter(
         config.oauthStateCookieName,
       );
 
-      const result = await googleOAuthService.handleCallback({
-        code,
-        state,
-        signedState,
-      });
+      let result;
+      try {
+        result = await googleOAuthService.handleCallback({
+          code,
+          state,
+          signedState,
+        });
+      } catch (callbackError) {
+        clearOAuthStateCookie(response, config);
+        if (html && callbackError instanceof AppError) {
+          sendGoogleCallbackHtml(response, callbackError.statusCode, {
+            ok: false,
+            message: callbackError.message,
+          });
+          return;
+        }
+        throw callbackError;
+      }
 
       clearOAuthStateCookie(response, config);
-      sendAuthResult(response, 200, result.auth, config);
+
+      // Scoped relaxation: only the Google callback sets Lax so the browser
+      // accepts these cookies on the cross-site top-level return from Google.
+      // Normal auth flows keep Strict SameSite by default.
+      setAuthCookies(
+        response,
+        {
+          refreshToken: result.auth.refreshToken,
+          csrfToken: generateCsrfToken(),
+        },
+        config,
+        { sameSite: "lax" },
+      );
+
+      if (html) {
+        sendGoogleCallbackHtml(response, 200, {
+          ...(result.clientOrigin ? { clientOrigin: result.clientOrigin } : {}),
+          ok: true,
+          mode: result.mode,
+          message: "Sign-in complete. You can close this window.",
+        });
+        return;
+      }
+
+      // Preserve existing JSON contract for non-HTML clients/tests.
+      response.status(200).json({
+        success: true,
+        data: {
+          user: result.auth.user,
+          accessToken: result.auth.accessToken,
+          tokenType: result.auth.tokenType,
+          expiresIn: result.auth.expiresIn,
+        },
+      });
     }),
   );
 

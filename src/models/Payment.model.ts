@@ -129,9 +129,16 @@ paymentSchema.index(
   { unique: true, sparse: true, name: "uniq_payments_stripe_payment_intent_id" },
 );
 
+// At most one pending payment per appointment: concurrent initiations (with
+// different or absent idempotency keys) cannot create two open Checkout
+// attempts. Paid/failed/cancelled history remains unlimited.
 paymentSchema.index(
   { appointmentId: 1 },
-  { name: "idx_payments_appointment" },
+  {
+    unique: true,
+    name: "uniq_payments_one_pending_per_appointment",
+    partialFilterExpression: { status: "pending" },
+  },
 );
 
 paymentSchema.index(

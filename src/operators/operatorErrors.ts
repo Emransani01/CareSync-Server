@@ -25,6 +25,14 @@ export function operatorNotVerified(): AppError {
   );
 }
 
+export function directoryApprovalRequired(): AppError {
+  return new AppError(
+    403,
+    "DOCTOR_DIRECTORY_APPROVAL_REQUIRED",
+    "Real doctor directory approval is required for public discovery.",
+  );
+}
+
 export function clinicAlreadyAssociated(): AppError {
   return new AppError(
     409,
@@ -49,6 +57,22 @@ export function verificationInvalidTransition(): AppError {
   );
 }
 
+export function resubmissionNotAllowed(): AppError {
+  return new AppError(
+    409,
+    "OPERATOR_RESUBMISSION_NOT_ALLOWED",
+    "Only a rejected operator application can be resubmitted.",
+  );
+}
+
+export function verificationEvidenceConflict(): AppError {
+  return new AppError(
+    409,
+    "OPERATOR_VERIFICATION_EVIDENCE_CONFLICT",
+    "Verification evidence changed during review. Reload and try again.",
+  );
+}
+
 export function verificationConflict(): AppError {
   return new AppError(
     409,
@@ -70,6 +94,22 @@ export function accountConflict(): AppError {
     409,
     "OPERATOR_ACCOUNT_CONFLICT",
     "The operator account status changed concurrently. Reload and try again.",
+  );
+}
+
+export function bmdcRegistrationAlreadyInUse(): AppError {
+  return new AppError(
+    409,
+    "BMDC_REGISTRATION_ALREADY_IN_USE",
+    "This BM&DC registration number is already associated with another doctor profile.",
+  );
+}
+
+export function bmdcConfirmationInvalidTransition(): AppError {
+  return new AppError(
+    409,
+    "BMDC_CONFIRMATION_INVALID_TRANSITION",
+    "The requested BM&DC confirmation transition is not allowed from the current status.",
   );
 }
 

@@ -17,6 +17,11 @@ const OPERATOR_ID = new Types.ObjectId();
 const DEPARTMENT_ID = new Types.ObjectId();
 const CLINIC_ID = new Types.ObjectId();
 const CREATED_AT = new Date("2026-01-01T00:00:00.000Z");
+const NOW = new Date("2026-06-01T00:00:00.000Z");
+
+function createRepository() {
+  return createMongooseDiscoveryRepository({ now: () => NOW });
+}
 
 interface RecordedCall {
   method: string;
@@ -168,7 +173,7 @@ describe("mongoose discovery repository - operators", () => {
     };
 
     const result =
-      await createMongooseDiscoveryRepository().listOperators(query);
+      await createRepository().listOperators(query);
 
     expect(result.totalItems).toBe(7);
     expect(result.items).toHaveLength(1);
@@ -211,6 +216,7 @@ describe("mongoose discovery repository - operators", () => {
 
     expect(slotDistinctSpy).toHaveBeenCalledWith("operatorId", {
       status: "available",
+      startsAt: { $gt: NOW },
       feePoisha: { $gte: 100000, $lte: 200000 },
     });
 
@@ -233,8 +239,25 @@ describe("mongoose discovery repository - operators", () => {
     const profileMatch = (pipeline[3] as { $match: Record<string, unknown> })
       .$match;
     expect(profileMatch["profile.verificationStatus"]).toBe("verified");
+    expect(profileMatch.$or).toEqual([
+      { "profile.directoryRecordType": { $ne: "real" } },
+      {
+        "profile.directoryRecordType": "real",
+        "profile.directoryReviewStatus": "approved",
+        "profile.directoryApprovalExpiresAt": { $gt: NOW },
+      },
+    ]);
+    const departmentBranches = (
+      (profileMatch.$and as Array<{ $or: Array<Record<string, unknown>> }>)[0]
+        .$or
+    );
     expect(
-      (profileMatch["profile.departmentId"] as Types.ObjectId).equals(
+      (departmentBranches[0]?.["profile.departmentId"] as Types.ObjectId).equals(
+        DEPARTMENT_ID,
+      ),
+    ).toBe(true);
+    expect(
+      (departmentBranches[1]?.["profile.specialtyDepartmentIds"] as Types.ObjectId).equals(
         DEPARTMENT_ID,
       ),
     ).toBe(true);
@@ -252,9 +275,10 @@ describe("mongoose discovery repository - operators", () => {
     const searchMatch = (pipeline[4] as { $match: Record<string, unknown> })
       .$match;
     const orBranches = searchMatch.$or as Array<Record<string, RegExp>>;
-    expect(orBranches).toHaveLength(2);
+    expect(orBranches).toHaveLength(3);
     expect(Object.keys(orBranches[0] ?? {})).toEqual(["name"]);
-    expect(Object.keys(orBranches[1] ?? {})).toEqual(["profile.bio"]);
+    expect(Object.keys(orBranches[1] ?? {})).toEqual(["profile.professionalTitle"]);
+    expect(Object.keys(orBranches[2] ?? {})).toEqual(["profile.bio"]);
     for (const branch of orBranches) {
       const pattern = Object.values(branch)[0] as RegExp;
       expect(pattern).toBeInstanceOf(RegExp);
@@ -271,14 +295,19 @@ describe("mongoose discovery repository - operators", () => {
         "createdAt",
         "profile.userId",
         "profile.bio",
+        "profile.professionalTitle",
         "profile.qualifications",
         "profile.experienceYears",
         "profile.departmentId",
+        "profile.specialtyDepartmentIds",
+        "profile.directoryRecordType",
+        "profile.directoryReviewStatus",
         "profile.clinicIds",
+        "profile.bmdcConfirmationStatus",
       ].sort(),
     );
     expect(JSON.stringify(pipeline)).not.toMatch(
-      /passwordHash|licenseNumber|verificationDocumentIds|verifiedBy|email|googleId/,
+      /passwordHash|licenseNumber|bmdcRegistrationNumber|verificationDocumentIds|bmdcEvidenceDocumentIds|verifiedBy|bmdcConfirmedBy|email|googleId/,
     );
 
     expect(pipeline).toContainEqual({
@@ -329,6 +358,7 @@ describe("mongoose discovery repository - operators", () => {
         $match: {
           operatorId: { $in: [OPERATOR_ID] },
           status: "available",
+          startsAt: { $gt: NOW },
         },
       },
       {
@@ -355,7 +385,7 @@ describe("mongoose discovery repository - operators", () => {
     };
 
     const cityResult =
-      await createMongooseDiscoveryRepository().listOperators({
+      await createRepository().listOperators({
         ...baseQuery,
         city: "Nowhere",
       });
@@ -374,13 +404,14 @@ describe("mongoose discovery repository - operators", () => {
     const aggregateAfterReset = vi.spyOn(User, "aggregate");
 
     const feeResult =
-      await createMongooseDiscoveryRepository().listOperators({
+      await createRepository().listOperators({
         ...baseQuery,
         minFeePoisha: 100000,
       });
     expect(feeResult).toEqual({ items: [], totalItems: 0 });
     expect(slotDistinctSpy).toHaveBeenCalledWith("operatorId", {
       status: "available",
+      startsAt: { $gt: NOW },
       feePoisha: { $gte: 100000 },
     });
     expect(aggregateAfterReset).not.toHaveBeenCalled();
@@ -406,7 +437,7 @@ describe("mongoose discovery repository - operators", () => {
       ]),
     );
 
-    const result = await createMongooseDiscoveryRepository().findOperatorById(
+    const result = await createRepository().findOperatorById(
       OPERATOR_ID.toHexString(),
     );
 
@@ -439,13 +470,26 @@ describe("mongoose discovery repository - operators", () => {
     };
     expect(profileFilter.userId.equals(OPERATOR_ID)).toBe(true);
     expect(profileFilter.verificationStatus).toBe("verified");
+    expect(profileFilter.$or).toEqual([
+      { directoryRecordType: { $ne: "real" } },
+      {
+        directoryRecordType: "real",
+        directoryReviewStatus: "approved",
+        directoryApprovalExpiresAt: { $gt: NOW },
+      },
+    ]);
     expect(callArgs(profileFindOne.calls, "select")[0]).toEqual({
       userId: 1,
       bio: 1,
+      professionalTitle: 1,
       qualifications: 1,
       experienceYears: 1,
       departmentId: 1,
+      specialtyDepartmentIds: 1,
+      directoryRecordType: 1,
+      directoryReviewStatus: 1,
       clinicIds: 1,
+      bmdcConfirmationStatus: 1,
     });
   });
 
@@ -453,7 +497,7 @@ describe("mongoose discovery repository - operators", () => {
     vi.spyOn(User, "findOne").mockReturnValue(createQueryMock(null).chain);
     const profileFindOne = vi.spyOn(OperatorProfile, "findOne");
 
-    const result = await createMongooseDiscoveryRepository().findOperatorById(
+    const result = await createRepository().findOperatorById(
       OPERATOR_ID.toHexString(),
     );
 
@@ -461,7 +505,7 @@ describe("mongoose discovery repository - operators", () => {
     expect(profileFindOne).not.toHaveBeenCalled();
 
     const invalidIdResult =
-      await createMongooseDiscoveryRepository().findOperatorById("not-an-id");
+      await createRepository().findOperatorById("not-an-id");
     expect(invalidIdResult).toBeNull();
   });
 });
@@ -488,7 +532,7 @@ describe("mongoose discovery repository - clinics", () => {
       limit: 2,
     };
 
-    const result = await createMongooseDiscoveryRepository().listClinics(query);
+    const result = await createRepository().listClinics(query);
 
     expect(result.totalItems).toBe(3);
     expect(result.items).toHaveLength(1);
@@ -536,6 +580,8 @@ describe("mongoose discovery repository - clinics", () => {
       description: 1,
       address: 1,
       city: 1,
+      division: 1,
+      district: 1,
       location: 1,
       imageUrl: 1,
       departmentIds: 1,
@@ -566,7 +612,7 @@ describe("mongoose discovery repository - clinics", () => {
       .mockReturnValueOnce(departmentFindById.chain)
       .mockReturnValueOnce(departmentFindBySlug.chain);
 
-    const repo = createMongooseDiscoveryRepository();
+    const repo = createRepository();
     const byId = await repo.findClinicById(CLINIC_ID.toHexString());
     const bySlug = await repo.findClinicBySlug("test-clinic");
 
@@ -590,6 +636,8 @@ describe("mongoose discovery repository - clinics", () => {
       description: 1,
       address: 1,
       city: 1,
+      division: 1,
+      district: 1,
       location: 1,
       imageUrl: 1,
       departmentIds: 1,
@@ -621,7 +669,7 @@ describe("mongoose discovery repository - departments", () => {
     };
 
     const result =
-      await createMongooseDiscoveryRepository().listDepartments(query);
+      await createRepository().listDepartments(query);
 
     expect(result.totalItems).toBe(4);
     expect(result.items).toEqual([
@@ -677,7 +725,7 @@ describe("mongoose discovery repository - departments", () => {
       .mockReturnValueOnce(byIdQuery.chain)
       .mockReturnValueOnce(bySlugQuery.chain);
 
-    const repo = createMongooseDiscoveryRepository();
+    const repo = createRepository();
     const byId = await repo.findDepartmentById(DEPARTMENT_ID.toHexString());
     const bySlug = await repo.findDepartmentBySlug("cardiology");
 
@@ -686,9 +734,14 @@ describe("mongoose discovery repository - departments", () => {
 
     const idFilter = findOneSpy.mock.calls[0]?.[0] as {
       _id: Types.ObjectId;
+      isActive: boolean;
     };
     expect(idFilter._id.equals(DEPARTMENT_ID)).toBe(true);
-    expect(findOneSpy.mock.calls[1]?.[0]).toEqual({ slug: "cardiology" });
+    expect(idFilter.isActive).toBe(true);
+    expect(findOneSpy.mock.calls[1]?.[0]).toEqual({
+      slug: "cardiology",
+      isActive: true,
+    });
 
     for (const queryMock of [byIdQuery, bySlugQuery]) {
       expect(callArgs(queryMock.calls, "select")[0]).toEqual({

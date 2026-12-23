@@ -57,6 +57,7 @@ describe("Department model registration and conventions", () => {
       "slug",
       "description",
       "icon",
+      "isActive",
       "_id",
       "createdAt",
       "updatedAt",

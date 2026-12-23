@@ -596,6 +596,7 @@ export function createMongooseSchedulingRepository(): SchedulingRepository {
         context.account.status !== "active" ||
         !context.profile ||
         context.profile.verificationStatus !== "verified" ||
+        !context.profile.clinicIds.includes(slot.clinicId) ||
         !clinic ||
         clinic.verificationStatus !== "verified"
       ) {
@@ -624,6 +625,66 @@ export function createMongooseSchedulingRepository(): SchedulingRepository {
       if (query.clinicId && !clinicIdSet.has(query.clinicId)) {
         return { items: [], totalItems: 0 };
       }
+
+      // A slot is public only when its clinic is both verified and actually
+      // associated with the (verified, active) operator who owns the slot.
+      // Checking the two sets independently would expose stale slots after an
+      // association change.
+      const profiles = await OperatorProfile.find({
+        userId: {
+          $in: [...operatorIdSet]
+            .filter(isObjectIdHex)
+            .map(toObjectId),
+        },
+        verificationStatus: "verified",
+      })
+        .select({ userId: 1, clinicIds: 1 })
+        .lean()
+        .exec();
+      const associations = new Map<string, string[]>();
+      for (const profile of profiles) {
+        const clinics = (profile.clinicIds ?? [])
+          .map(String)
+          .filter((clinicId) => clinicIdSet.has(clinicId));
+        if (clinics.length > 0) {
+          associations.set(profile.userId.toString(), clinics);
+        }
+      }
+      if (associations.size === 0) {
+        return { items: [], totalItems: 0 };
+      }
+
+      const pairs: Array<{ operatorId: string; clinicIds: string[] }> = [];
+      if (query.operatorId) {
+        const clinics = associations.get(query.operatorId);
+        if (!clinics) {
+          return { items: [], totalItems: 0 };
+        }
+        if (query.clinicId && !clinics.includes(query.clinicId)) {
+          return { items: [], totalItems: 0 };
+        }
+        pairs.push({
+          operatorId: query.operatorId,
+          clinicIds: query.clinicId ? [query.clinicId] : clinics,
+        });
+      } else if (query.clinicId) {
+        for (const [operatorId, clinics] of associations) {
+          if (clinics.includes(query.clinicId)) {
+            pairs.push({
+              operatorId,
+              clinicIds: [query.clinicId],
+            });
+          }
+        }
+        if (pairs.length === 0) {
+          return { items: [], totalItems: 0 };
+        }
+      } else {
+        for (const [operatorId, clinics] of associations) {
+          pairs.push({ operatorId, clinicIds: clinics });
+        }
+      }
+
       const effectiveQuery: ListSlotsQuery = {
         ...query,
         ...(query.operatorId
@@ -636,17 +697,10 @@ export function createMongooseSchedulingRepository(): SchedulingRepository {
             : now,
       };
       const filter = buildSlotFilter(effectiveQuery);
-      if (!query.operatorId) {
-        const activeOperatorIds = [...operatorIdSet]
-          .filter(isObjectIdHex)
-          .map(toObjectId);
-        filter.operatorId = { $in: activeOperatorIds };
-      }
-      if (!query.clinicId) {
-        filter.clinicId = {
-          $in: [...clinicIdSet].filter(isObjectIdHex).map(toObjectId),
-        };
-      }
+      filter.$or = pairs.map((pair) => ({
+        operatorId: toObjectId(pair.operatorId),
+        clinicId: { $in: pair.clinicIds.map(toObjectId) },
+      }));
       return querySlots(filter, query);
     },
 

@@ -40,6 +40,8 @@ interface TestContext {
   authRepository: InMemoryAuthRepository;
   appointmentRepository: InMemoryAppointmentRepository;
   noteRepository: InMemoryConsultationNoteRepository;
+  operatorRepository: InMemoryOperatorRepository;
+  operatorDepartmentId: string;
   authService: AuthService;
 }
 
@@ -56,6 +58,10 @@ async function startTestApp(): Promise<TestContext> {
     now,
   );
   const noteRepository = new InMemoryConsultationNoteRepository();
+  const operatorDepartmentId = operatorRepository.addDepartment({
+    name: "Cardiology",
+    slug: "cardiology",
+  });
   const authService = new AuthService({
     repository: authRepository,
     config,
@@ -92,6 +98,8 @@ async function startTestApp(): Promise<TestContext> {
     authRepository,
     appointmentRepository,
     noteRepository,
+    operatorRepository,
+    operatorDepartmentId,
     authService,
   };
 }
@@ -109,6 +117,13 @@ async function seedUser(
     emailVerified: true,
   });
   const session = await context.authService.issueSessionForUser(user);
+  if (role === "operator") {
+    context.operatorRepository.addProfile({
+      userId: user.id,
+      departmentId: context.operatorDepartmentId,
+      verificationStatus: "verified",
+    });
+  }
   return { id: user.id, token: session.accessToken };
 }
 

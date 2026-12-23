@@ -102,7 +102,7 @@ describe("AuthService registration", () => {
 
   it("registers an operator user and a pending operator profile", async () => {
     const { repository, authService } = createServiceContext();
-    const departmentId = new Types.ObjectId().toHexString();
+    const departmentId = repository.addDepartment({ name: "Cardiology" });
     const clinicIds = [
       new Types.ObjectId().toHexString(),
       new Types.ObjectId().toHexString(),
@@ -115,6 +115,9 @@ describe("AuthService registration", () => {
       licenseNumber: "SYNTHETIC-LIC-9001",
       departmentId,
       clinicIds,
+      bio: "Synthetic professional bio",
+      qualifications: ["MBBS", "FCPS"],
+      experienceYears: 12,
     });
 
     expect(result.user.role).toBe("operator");
@@ -124,7 +127,11 @@ describe("AuthService registration", () => {
       licenseNumber: "SYNTHETIC-LIC-9001",
       departmentId,
       clinicIds,
+      bio: "Synthetic professional bio",
+      qualifications: ["MBBS", "FCPS"],
+      experienceYears: 12,
       verificationStatus: "pending",
+      verificationSubmittedAt: new Date("2026-03-01T10:00:00.000Z"),
     });
   });
 
@@ -138,13 +145,16 @@ describe("AuthService registration", () => {
       role: "admin",
     } as unknown as PatientRegistrationInput);
 
+    const operatorDepartmentId = repository.addDepartment({
+      name: "Neurology",
+    });
     const operatorResult = await authService.registerOperator({
       name: "Synthetic Operator",
       email: "operator-role@example.com",
       password: PASSWORD,
       role: "admin",
       licenseNumber: "SYNTHETIC-LIC-9002",
-      departmentId: new Types.ObjectId().toHexString(),
+      departmentId: operatorDepartmentId,
       clinicIds: [],
     } as unknown as Parameters<AuthService["registerOperator"]>[0]);
 
@@ -191,6 +201,7 @@ describe("AuthService registration", () => {
   it("rolls back the user if operator profile creation fails", async () => {
     const { repository, authService } = createServiceContext();
     repository.failNextOperatorProfileCreation = true;
+    const departmentId = repository.addDepartment({ name: "Dermatology" });
 
     await expect(
       authService.registerOperator({
@@ -198,13 +209,52 @@ describe("AuthService registration", () => {
         email: "rollback@example.com",
         password: PASSWORD,
         licenseNumber: "SYNTHETIC-LIC-9003",
-        departmentId: new Types.ObjectId().toHexString(),
+        departmentId,
         clinicIds: [],
       }),
     ).rejects.toThrow("Synthetic operator profile failure");
 
     expect(repository.allUsers()).toHaveLength(0);
     expect(repository.deletedUserIds).toHaveLength(1);
+    expect(repository.allSessions()).toHaveLength(0);
+  });
+
+  it("rejects operator registration when the department is missing or inactive", async () => {
+    const { repository, authService } = createServiceContext();
+
+    await expect(
+      authService.registerOperator({
+        name: "Synthetic Operator",
+        email: "missing-department@example.com",
+        password: PASSWORD,
+        licenseNumber: "SYNTHETIC-LIC-MISSING",
+        departmentId: new Types.ObjectId().toHexString(),
+        clinicIds: [],
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      code: "VALIDATION_ERROR",
+    });
+
+    const inactiveDepartmentId = repository.addDepartment({
+      name: "Inactive Department",
+      isActive: false,
+    });
+    await expect(
+      authService.registerOperator({
+        name: "Synthetic Operator",
+        email: "inactive-department@example.com",
+        password: PASSWORD,
+        licenseNumber: "SYNTHETIC-LIC-INACTIVE",
+        departmentId: inactiveDepartmentId,
+        clinicIds: [],
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 400,
+      code: "VALIDATION_ERROR",
+    });
+
+    expect(repository.allUsers()).toHaveLength(0);
     expect(repository.allSessions()).toHaveLength(0);
   });
 });

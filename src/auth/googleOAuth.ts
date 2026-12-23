@@ -90,6 +90,8 @@ export interface GoogleCallbackInput {
 export interface GoogleCallbackResult {
   mode: OAuthStateMode;
   auth: IssuedAuthResult;
+  /** Allowlisted browser origin for popup completion messaging (no redirect). */
+  clientOrigin?: string;
 }
 
 export interface GoogleOAuthServiceDependencies {
@@ -287,6 +289,7 @@ export class GoogleOAuthService {
   private createAuthorizationRequest(
     mode: OAuthStateMode,
     userId?: string,
+    clientOrigin?: string,
   ): GoogleAuthorizationRequest {
     const { clientId, redirectUri } =
       this.getRequiredGoogleConfig();
@@ -302,6 +305,7 @@ export class GoogleOAuthService {
         codeVerifier,
         mode,
         ...(userId ? { userId } : {}),
+        ...(clientOrigin ? { clientOrigin } : {}),
         issuedAt: now.getTime(),
       },
       this.config.cookieSecret,
@@ -322,16 +326,19 @@ export class GoogleOAuthService {
     };
   }
 
-  createLoginRequest(): GoogleAuthorizationRequest {
-    return this.createAuthorizationRequest("login");
+  createLoginRequest(clientOrigin?: string): GoogleAuthorizationRequest {
+    return this.createAuthorizationRequest("login", undefined, clientOrigin);
   }
 
   /**
    * Must only be called after Bearer access-token authentication of the user
    * who is linking their Google identity.
    */
-  createLinkRequest(userId: string): GoogleAuthorizationRequest {
-    return this.createAuthorizationRequest("link", userId);
+  createLinkRequest(
+    userId: string,
+    clientOrigin?: string,
+  ): GoogleAuthorizationRequest {
+    return this.createAuthorizationRequest("link", userId, clientOrigin);
   }
 
   async handleCallback(
@@ -404,18 +411,21 @@ export class GoogleOAuthService {
         payload.userId as string,
         { ...profile, googleId, email },
         now,
+        payload.clientOrigin,
       );
     }
 
     return this.handleLoginCallback(
       { ...profile, googleId, email },
       now,
+      payload.clientOrigin,
     );
   }
 
   private async handleLoginCallback(
     profile: GoogleOAuthProfile & { googleId: string; email: string },
     now: Date,
+    clientOrigin?: string,
   ): Promise<GoogleCallbackResult> {
     const linkedUser =
       await this.repository.findUserByGoogleId(profile.googleId);
@@ -431,6 +441,7 @@ export class GoogleOAuthService {
       return {
         mode: "login",
         auth: await this.authService.issueSessionForUser(linkedUser),
+        ...(clientOrigin ? { clientOrigin } : {}),
       };
     }
 
@@ -472,6 +483,7 @@ export class GoogleOAuthService {
     return {
       mode: "login",
       auth: await this.authService.issueSessionForUser(newUser),
+      ...(clientOrigin ? { clientOrigin } : {}),
     };
   }
 
@@ -479,6 +491,7 @@ export class GoogleOAuthService {
     userId: string,
     profile: GoogleOAuthProfile & { googleId: string; email: string },
     now: Date,
+    clientOrigin?: string,
   ): Promise<GoogleCallbackResult> {
     const user = await this.repository.findUserById(userId);
     if (!user || user.status !== "active") {
@@ -506,9 +519,10 @@ export class GoogleOAuthService {
         );
       }
       return {
-        mode: "link",
-        auth: await this.authService.issueSessionForUser(user),
-      };
+      mode: "link",
+      auth: await this.authService.issueSessionForUser(user),
+      ...(clientOrigin ? { clientOrigin } : {}),
+    };
     }
 
     let linked: AuthUserRecord | null;
@@ -540,6 +554,7 @@ export class GoogleOAuthService {
     return {
       mode: "link",
       auth: await this.authService.issueSessionForUser(linked),
+      ...(clientOrigin ? { clientOrigin } : {}),
     };
   }
 }

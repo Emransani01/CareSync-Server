@@ -35,6 +35,10 @@ export interface RefundFields {
   processedAt?: Date;
   completedAt?: Date;
   failedAt?: Date;
+  /** Last authoritative provider reconciliation attempt. */
+  lastReconciledAt?: Date;
+  /** Provider failure code from the last terminal provider outcome. */
+  providerFailureCode?: string;
   notes?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -107,6 +111,14 @@ const refundSchema = new Schema<RefundFields>(
     },
     failedAt: {
       type: Date,
+    },
+    lastReconciledAt: {
+      type: Date,
+    },
+    providerFailureCode: {
+      type: String,
+      trim: true,
+      maxlength: 200,
     },
     notes: {
       type: String,

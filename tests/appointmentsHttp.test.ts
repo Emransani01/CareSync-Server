@@ -39,6 +39,7 @@ interface TestContext {
   schedulingRepository: InMemorySchedulingRepository;
   appointmentRepository: InMemoryAppointmentRepository;
   authRepository: InMemoryAuthRepository;
+  operatorRepository: InMemoryOperatorRepository;
   authService: AuthService;
   departmentId: string;
   clinicId: string;
@@ -104,6 +105,11 @@ async function startTestApp(): Promise<TestContext> {
     address: "1 Synthetic Road",
     verificationStatus: "verified",
   });
+  operatorRepository.addDepartment({
+    id: departmentId,
+    name: "Cardiology",
+    slug: "cardiology",
+  });
 
   let slotSequence = 0;
   const addSlot = (startsAt: Date, endsAt: Date, feePoisha = 150_000) => {
@@ -133,6 +139,7 @@ async function startTestApp(): Promise<TestContext> {
     schedulingRepository,
     appointmentRepository,
     authRepository,
+    operatorRepository,
     authService,
     departmentId,
     clinicId,
@@ -167,11 +174,18 @@ async function seedOperator(
   options: { verified?: boolean } = {},
 ): Promise<{ id: string; token: string }> {
   const user = await seedUser(context, "operator");
+  const verificationStatus =
+    options.verified === false ? "pending" : "verified";
   context.schedulingRepository.addProfile({
     userId: user.id,
     departmentId: context.departmentId,
     clinicIds: [context.clinicId],
-    verificationStatus: options.verified === false ? "pending" : "verified",
+    verificationStatus,
+  });
+  context.operatorRepository.addProfile({
+    userId: user.id,
+    departmentId: context.departmentId,
+    verificationStatus,
   });
   return user;
 }

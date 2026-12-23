@@ -173,7 +173,9 @@ describe("HTTP security middleware", () => {
     const allowed = await fetch(`${baseUrl}/api/v1/health`, {
       headers: { origin: TEST_CORS_ORIGIN },
     });
-    expect(allowed.status).toBe(200);
+    // Readiness is degraded without a database connection; Helmet and CORS
+    // headers are asserted independently of the health status.
+    expect(allowed.status).toBe(503);
     expect(allowed.headers.get("x-powered-by")).toBeNull();
     expect(allowed.headers.get("x-content-type-options")).toBe("nosniff");
     expect(allowed.headers.get("x-frame-options")).toBe("SAMEORIGIN");
@@ -417,7 +419,9 @@ describe("registration HTTP endpoints", () => {
     expect(repository.allSessions()).toHaveLength(1);
     expect(patient.auth.data.user.role).toBe("patient");
 
-    const departmentId = new Types.ObjectId().toHexString();
+    const departmentId = repository.addDepartment({
+      name: "Cardiology",
+    });
     const clinicIds = [new Types.ObjectId().toHexString()];
     const operator = await postJson(
       baseUrl,
@@ -445,7 +449,29 @@ describe("registration HTTP endpoints", () => {
       departmentId,
       clinicIds,
       verificationStatus: "pending",
+      verificationSubmittedAt: expect.any(Date),
     });
+
+    const missingDepartment = await postJson(
+      baseUrl,
+      "/api/v1/auth/register/operator",
+      {
+        name: "Synthetic Operator Missing Department",
+        email: "operator-missing-department@example.com",
+        password: PASSWORD,
+        licenseNumber: "SYNTHETIC-LIC-MISSING-DEPT",
+        departmentId: new Types.ObjectId().toHexString(),
+        clinicIds: [],
+      },
+      { origin: TEST_CORS_ORIGIN },
+    );
+    expect(missingDepartment.response.status).toBe(400);
+    expect(missingDepartment.body).toMatchObject({
+      success: false,
+      error: { code: "VALIDATION_ERROR" },
+    });
+    expect(repository.allUsers()).toHaveLength(2);
+    expect(repository.allSessions()).toHaveLength(2);
 
     const publicAdmin = await postJson(
       baseUrl,

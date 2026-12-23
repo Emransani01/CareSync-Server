@@ -33,6 +33,12 @@ export interface VerificationDocumentFields {
   sizeBytes: number;
   checksumSha256?: string;
   fileName?: string;
+  /**
+   * Last verification decision that reviewed this document. Written inside
+   * the decision transaction so a concurrent soft delete conflicts.
+   */
+  lastReviewedAt?: Date;
+  lastReviewedBy?: Types.ObjectId;
   deletedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -103,6 +109,10 @@ const verificationDocumentSchema = new Schema<VerificationDocumentFields>(
       trim: true,
       maxlength: VERIFICATION_DOCUMENT_FILE_NAME_MAX_LENGTH,
     },
+    lastReviewedAt: {
+      type: Date,
+    },
+    lastReviewedBy: objectIdRef("User", false),
     deletedAt: {
       type: Date,
     },

@@ -20,6 +20,8 @@ services:
         value: 1
       - key: MONGODB_URI
         sync: false
+      - key: MONGODB_DB_NAME
+        value: caresync
       - key: JWT_ACCESS_SECRET
         sync: false
       - key: AUTH_COOKIE_SECRET

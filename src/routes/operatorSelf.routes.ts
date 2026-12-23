@@ -57,6 +57,38 @@ export function createOperatorSelfRouter(
     }),
   );
 
+  router.post(
+    "/verification/resubmit",
+    asyncRoute(async (request, response) => {
+      const profile = await profileService.resubmitVerification(
+        authContext(request).userId,
+      );
+      response.status(200).json({ success: true, data: { profile } });
+    }),
+  );
+
+  router.post(
+    "/provenance",
+    asyncRoute(async (request, response) => {
+      const profile = await profileService.submitProfileProvenance(
+        authContext(request).userId,
+        request.body,
+      );
+      response.status(201).json({ success: true, data: { profile } });
+    }),
+  );
+
+  router.put(
+    "/bmdc/registration",
+    asyncRoute(async (request, response) => {
+      const profile = await profileService.submitBmdcRegistration(
+        authContext(request).userId,
+        request.body,
+      );
+      response.status(200).json({ success: true, data: { profile } });
+    }),
+  );
+
   router.put(
     "/clinics/:clinicId",
     asyncRoute(async (request, response) => {

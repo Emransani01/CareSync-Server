@@ -4,6 +4,12 @@ import {
   getPasswordPolicyIssues,
   PASSWORD_MAX_LENGTH,
 } from "../auth/password.js";
+import {
+  OPERATOR_BIO_MAX_LENGTH,
+  OPERATOR_EXPERIENCE_YEARS_MAX,
+  OPERATOR_QUALIFICATIONS_MAX_COUNT,
+  OPERATOR_QUALIFICATION_MAX_LENGTH,
+} from "../models/OperatorProfile.model.js";
 import { avatarUrlSchema } from "./profileFields.js";
 
 export const OBJECT_ID_HEX_PATTERN = /^[a-f0-9]{24}$/i;
@@ -61,6 +67,44 @@ export const operatorRegistrationSchema = z
       .max(100, "License number is too long."),
     departmentId: objectIdSchema,
     clinicIds: z.array(objectIdSchema).max(50).default([]),
+    bio: z
+      .string()
+      .trim()
+      .min(1, "Bio must not be empty.")
+      .max(
+        OPERATOR_BIO_MAX_LENGTH,
+        `Bio must be at most ${OPERATOR_BIO_MAX_LENGTH} characters.`,
+      )
+      .optional(),
+    qualifications: z
+      .array(
+        z
+          .string()
+          .trim()
+          .min(1, "A qualification must not be empty.")
+          .max(
+            OPERATOR_QUALIFICATION_MAX_LENGTH,
+            `A qualification must be at most ${OPERATOR_QUALIFICATION_MAX_LENGTH} characters.`,
+          ),
+      )
+      .max(
+        OPERATOR_QUALIFICATIONS_MAX_COUNT,
+        `At most ${OPERATOR_QUALIFICATIONS_MAX_COUNT} qualifications are allowed.`,
+      )
+      .refine(
+        (value) => new Set(value).size === value.length,
+        "Qualifications must not contain duplicates.",
+      )
+      .optional(),
+    experienceYears: z
+      .number()
+      .int("Experience years must be an integer.")
+      .min(0, "Experience years must not be negative.")
+      .max(
+        OPERATOR_EXPERIENCE_YEARS_MAX,
+        `Experience years must be at most ${OPERATOR_EXPERIENCE_YEARS_MAX}.`,
+      )
+      .optional(),
   })
   .strict();
 

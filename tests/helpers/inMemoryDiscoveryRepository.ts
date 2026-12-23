@@ -33,14 +33,25 @@ export interface InMemoryDiscoveryOperatorProfile {
   userId: string;
   licenseNumber?: string;
   bio?: string;
+  professionalTitle?: string;
   qualifications: string[];
   experienceYears?: number;
   departmentId: string;
+  specialtyDepartmentIds: string[];
+  directoryRecordType: "demo" | "real";
+  directoryReviewStatus: "not_required" | "pending" | "approved" | "rejected";
+  directoryApprovalExpiresAt?: Date;
   clinicIds: string[];
   verificationStatus: "pending" | "verified" | "rejected";
   verifiedAt?: Date;
   verifiedBy?: string;
   verificationDocumentIds?: string[];
+  bmdcConfirmationStatus?:
+    | "not_submitted"
+    | "pending"
+    | "internally_reviewed"
+    | "officially_confirmed"
+    | "rejected";
 }
 
 export interface InMemoryDiscoveryClinic {
@@ -50,6 +61,8 @@ export interface InMemoryDiscoveryClinic {
   description?: string;
   address: string;
   city: string;
+  division?: string;
+  district?: string;
   location: { longitude: number; latitude: number };
   imageUrl?: string;
   imagePublicId?: string;
@@ -68,12 +81,14 @@ export interface InMemoryDiscoveryDepartment {
   slug: string;
   description?: string;
   icon?: string;
+  isActive: boolean;
   createdAt: Date;
 }
 
 export interface InMemoryDiscoverySlot {
   operatorId: string;
   feePoisha: number;
+  startsAt: Date;
   status: "available" | "held" | "booked" | "cancelled";
 }
 
@@ -110,12 +125,30 @@ function includesText(value: string | undefined, search: string): boolean {
   return (value ?? "").toLowerCase().includes(search.toLowerCase());
 }
 
+function isDirectoryPublic(
+  profile: InMemoryDiscoveryOperatorProfile,
+  now: Date,
+): boolean {
+  return (
+    profile.directoryRecordType !== "real" ||
+    (profile.directoryReviewStatus === "approved" &&
+      profile.directoryApprovalExpiresAt !== undefined &&
+      profile.directoryApprovalExpiresAt.getTime() > now.getTime())
+  );
+}
+
 export class InMemoryDiscoveryRepository implements DiscoveryRepository {
   public readonly users: InMemoryDiscoveryUser[] = [];
   public readonly profiles: InMemoryDiscoveryOperatorProfile[] = [];
   public readonly clinics: InMemoryDiscoveryClinic[] = [];
   public readonly departments: InMemoryDiscoveryDepartment[] = [];
   public readonly slots: InMemoryDiscoverySlot[] = [];
+
+  private readonly now: () => Date;
+
+  constructor(now: () => Date = () => new Date()) {
+    this.now = now;
+  }
 
   addUser(input: {
     id?: string;
@@ -156,15 +189,27 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
     verificationStatus?: "pending" | "verified" | "rejected";
     licenseNumber?: string;
     bio?: string;
+    professionalTitle?: string;
     qualifications?: string[];
     experienceYears?: number;
+    specialtyDepartmentIds?: string[];
+    directoryRecordType?: "demo" | "real";
+    directoryReviewStatus?: "not_required" | "pending" | "approved" | "rejected";
+    directoryApprovalExpiresAt?: Date;
     verifiedAt?: Date;
     verifiedBy?: string;
     verificationDocumentIds?: string[];
+    bmdcConfirmationStatus?: InMemoryDiscoveryOperatorProfile["bmdcConfirmationStatus"];
   }): void {
     this.profiles.push({
       userId: input.userId,
       departmentId: input.departmentId,
+      specialtyDepartmentIds: [...(input.specialtyDepartmentIds ?? [])],
+      directoryRecordType: input.directoryRecordType ?? "demo",
+      directoryReviewStatus: input.directoryReviewStatus ?? "not_required",
+      ...(input.directoryApprovalExpiresAt !== undefined
+        ? { directoryApprovalExpiresAt: input.directoryApprovalExpiresAt }
+        : {}),
       clinicIds: [...(input.clinicIds ?? [])],
       verificationStatus: input.verificationStatus ?? "verified",
       qualifications: [...(input.qualifications ?? [])],
@@ -172,6 +217,9 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
         ? { licenseNumber: input.licenseNumber }
         : {}),
       ...(input.bio !== undefined ? { bio: input.bio } : {}),
+      ...(input.professionalTitle !== undefined
+        ? { professionalTitle: input.professionalTitle }
+        : {}),
       ...(input.experienceYears !== undefined
         ? { experienceYears: input.experienceYears }
         : {}),
@@ -179,6 +227,9 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
       ...(input.verifiedBy !== undefined ? { verifiedBy: input.verifiedBy } : {}),
       ...(input.verificationDocumentIds !== undefined
         ? { verificationDocumentIds: [...input.verificationDocumentIds] }
+        : {}),
+      ...(input.bmdcConfirmationStatus !== undefined
+        ? { bmdcConfirmationStatus: input.bmdcConfirmationStatus }
         : {}),
     });
   }
@@ -190,6 +241,8 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
     description?: string;
     address?: string;
     city?: string;
+    division?: string;
+    district?: string;
     location?: { longitude: number; latitude: number };
     imageUrl?: string;
     imagePublicId?: string;
@@ -208,6 +261,8 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
       slug: input.slug,
       address: input.address ?? "Synthetic Road",
       city: input.city ?? "Dhaka",
+      ...(input.division !== undefined ? { division: input.division } : {}),
+      ...(input.district !== undefined ? { district: input.district } : {}),
       location: input.location ?? { longitude: 90.4125, latitude: 23.8103 },
       departmentIds: [...(input.departmentIds ?? [])],
       amenities: [...(input.amenities ?? [])],
@@ -235,6 +290,7 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
     slug: string;
     description?: string;
     icon?: string;
+    isActive?: boolean;
     createdAt?: Date;
   }): string {
     const id = input.id ?? newId();
@@ -242,6 +298,7 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
       id,
       name: input.name,
       slug: input.slug,
+      isActive: input.isActive ?? true,
       createdAt: input.createdAt ?? new Date("2026-01-01T00:00:00.000Z"),
       ...(input.description !== undefined
         ? { description: input.description }
@@ -254,11 +311,14 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
   addSlot(input: {
     operatorId: string;
     feePoisha: number;
+    startsAt?: Date;
     status?: "available" | "held" | "booked" | "cancelled";
   }): void {
     this.slots.push({
       operatorId: input.operatorId,
       feePoisha: input.feePoisha,
+      // Default to the far future so existing tests keep bookable slots.
+      startsAt: input.startsAt ?? new Date("2030-01-01T00:00:00.000Z"),
       status: input.status ?? "available",
     });
   }
@@ -315,9 +375,13 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
           compareText(left.id, right.id),
       );
 
+    const now = this.now().getTime();
     const availableFees = this.slots
       .filter(
-        (slot) => slot.operatorId === user.id && slot.status === "available",
+        (slot) =>
+          slot.operatorId === user.id &&
+          slot.status === "available" &&
+          slot.startsAt.getTime() > now,
       )
       .map((slot) => slot.feePoisha);
     const availableFeeRange: OperatorFeeRange | null =
@@ -333,13 +397,24 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
       name: user.name,
       ...(user.avatarUrl !== undefined ? { avatarUrl: user.avatarUrl } : {}),
       ...(profile.bio !== undefined ? { bio: profile.bio } : {}),
+      ...(profile.professionalTitle !== undefined
+        ? { professionalTitle: profile.professionalTitle }
+        : {}),
       qualifications: [...profile.qualifications],
       ...(profile.experienceYears !== undefined
         ? { experienceYears: profile.experienceYears }
         : {}),
+      directoryRecordType: profile.directoryRecordType ?? "demo",
       department: this.departmentSummary(profile.departmentId),
+      specialties: this.departmentSummaries([
+        profile.departmentId,
+        ...profile.specialtyDepartmentIds,
+      ]),
       clinics,
       availableFeeRange,
+      ...(profile.bmdcConfirmationStatus === "officially_confirmed"
+        ? { bmdcEvidenceConfirmed: true }
+        : {}),
       createdAt: user.createdAt,
     };
   }
@@ -354,6 +429,8 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
         : {}),
       address: clinic.address,
       city: clinic.city,
+      ...(clinic.division !== undefined ? { division: clinic.division } : {}),
+      ...(clinic.district !== undefined ? { district: clinic.district } : {}),
       location: { ...clinic.location },
       ...(clinic.imageUrl !== undefined ? { imageUrl: clinic.imageUrl } : {}),
       departments: this.departmentSummaries(clinic.departmentIds),
@@ -364,7 +441,11 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
 
   async listOperators(query: ListOperatorsQuery) {
     const eligible = this.profiles
-      .filter((profile) => profile.verificationStatus === "verified")
+      .filter(
+        (profile) =>
+          profile.verificationStatus === "verified" &&
+          isDirectoryPublic(profile, this.now()),
+      )
       .map((profile) => {
         const user = this.users.find(
           (item) =>
@@ -385,16 +466,21 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
       .filter(({ profile }) => {
         if (
           query.departmentId &&
-          profile.departmentId !== query.departmentId
+          profile.departmentId !== query.departmentId &&
+          !profile.specialtyDepartmentIds.includes(query.departmentId)
         ) {
           return false;
         }
-        if (query.city) {
+        if (query.city || query.division || query.district) {
           const matchingClinicIds = this.clinics
             .filter(
               (clinic) =>
                 clinic.verificationStatus === "verified" &&
-                clinic.city.toLowerCase() === query.city?.toLowerCase(),
+                (!query.city ||
+                  clinic.city.toLowerCase() === query.city.toLowerCase()) &&
+                (!query.division ||
+                  clinic.division === query.division) &&
+                (!query.district || clinic.district === query.district),
             )
             .map((clinic) => clinic.id);
           if (
@@ -407,10 +493,12 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
           query.minFeePoisha !== undefined ||
           query.maxFeePoisha !== undefined
         ) {
+          const now = this.now().getTime();
           const hasMatchingSlot = this.slots.some(
             (slot) =>
               slot.operatorId === profile.userId &&
               slot.status === "available" &&
+              slot.startsAt.getTime() > now &&
               (query.minFeePoisha === undefined ||
                 slot.feePoisha >= query.minFeePoisha) &&
               (query.maxFeePoisha === undefined ||
@@ -427,7 +515,15 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
       if (!query.q) {
         return true;
       }
-      return includesText(user.name, query.q) || includesText(profile.bio, query.q);
+      return (
+        includesText(user.name, query.q) ||
+        includesText(profile.professionalTitle, query.q) ||
+        includesText(profile.bio, query.q) ||
+        this.departmentSummaries([
+          profile.departmentId,
+          ...profile.specialtyDepartmentIds,
+        ]).some((department) => includesText(department.name, query.q))
+      );
     });
 
     const sorted = [...filtered].sort((left, right) => {
@@ -480,7 +576,9 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
     }
     const profile = this.profiles.find(
       (item) =>
-        item.userId === id && item.verificationStatus === "verified",
+        item.userId === id &&
+        item.verificationStatus === "verified" &&
+        isDirectoryPublic(item, this.now()),
     );
     return profile ? this.operatorRecord(user, profile) : null;
   }
@@ -499,6 +597,12 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
           query.city &&
           clinic.city.toLowerCase() !== query.city.toLowerCase()
         ) {
+          return false;
+        }
+        if (query.division && clinic.division !== query.division) {
+          return false;
+        }
+        if (query.district && clinic.district !== query.district) {
           return false;
         }
         if (query.q) {
@@ -568,6 +672,9 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
 
   async listDepartments(query: ListDepartmentsQuery) {
     const filtered = this.departments.filter((department) => {
+      if (!department.isActive) {
+        return false;
+      }
       if (!query.q) {
         return true;
       }
@@ -613,7 +720,9 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
     if (!OBJECT_ID_HEX_PATTERN.test(id)) {
       return null;
     }
-    const department = this.departments.find((item) => item.id === id);
+    const department = this.departments.find(
+      (item) => item.id === id && item.isActive,
+    );
     return department
       ? {
           id: department.id,
@@ -632,7 +741,9 @@ export class InMemoryDiscoveryRepository implements DiscoveryRepository {
   async findDepartmentBySlug(
     slug: string,
   ): Promise<DepartmentPublicRecord | null> {
-    const department = this.departments.find((item) => item.slug === slug);
+    const department = this.departments.find(
+      (item) => item.slug === slug && item.isActive,
+    );
     return department
       ? {
           id: department.id,

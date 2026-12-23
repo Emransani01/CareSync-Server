@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 
 import type { AuthService } from "../auth/authService.js";
 import type { ClinicalRecordService } from "../clinical/clinicalRecordService.js";
@@ -76,13 +76,20 @@ export function createPatientClinicalRecordsRouter(
  * relationship; ownership is derived from the session operator id.
  */
 export function createOperatorClinicalRecordsRouter(
-  dependencies: ClinicalRecordsRouterDependencies,
+  dependencies: ClinicalRecordsRouterDependencies & {
+    requireVerifiedOperator: RequestHandler;
+  },
 ): Router {
-  const { authService, config, clinicalRecordService } = dependencies;
+  const {
+    authService,
+    config,
+    clinicalRecordService,
+    requireVerifiedOperator,
+  } = dependencies;
   const router = Router();
   const authenticate = createAuthenticateMiddleware({ authService, config });
 
-  router.use(authenticate, requireRole("operator"));
+  router.use(authenticate, requireRole("operator"), requireVerifiedOperator);
 
   router.get(
     "/patients/:patientId/clinical-records",

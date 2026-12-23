@@ -11,6 +11,7 @@ import {
 import type {
   AuthRepository,
   AuthUserRecord,
+  CreateOperatorProfileInput,
   UserProfileUpdate,
 } from "./authRepository.js";
 import { hashPassword, verifyPassword } from "./password.js";
@@ -56,6 +57,9 @@ export interface OperatorRegistrationInput extends PatientRegistrationInput {
   licenseNumber: string;
   departmentId: string;
   clinicIds: readonly string[];
+  bio?: string;
+  qualifications?: string[];
+  experienceYears?: number;
 }
 
 export interface LoginInput {
@@ -175,12 +179,26 @@ export class AuthService {
   private async createAccount(
     input: PatientRegistrationInput,
     role: "patient" | "operator",
-    operatorProfile?: {
-      licenseNumber: string;
-      departmentId: string;
-      clinicIds: readonly string[];
-    },
+    operatorProfile?: Omit<
+      CreateOperatorProfileInput,
+      "userId" | "verificationStatus"
+    >,
   ): Promise<AuthUserRecord> {
+    if (role === "operator" && operatorProfile) {
+      const department = await this.repository.findActiveDepartmentById(
+        operatorProfile.departmentId,
+      );
+      if (!department) {
+        throw new AppError(400, "VALIDATION_ERROR", "Request validation failed.", [
+          {
+            path: "departmentId",
+            code: "custom",
+            message: "The selected department does not exist or is inactive.",
+          },
+        ]);
+      }
+    }
+
     const email = input.email.trim().toLowerCase();
     const existing = await this.repository.findUserByEmail(email);
     if (existing) {
@@ -220,10 +238,8 @@ export class AuthService {
     if (role === "operator" && operatorProfile) {
       try {
         await this.repository.createOperatorProfile({
+          ...operatorProfile,
           userId: user.id,
-          licenseNumber: operatorProfile.licenseNumber,
-          departmentId: operatorProfile.departmentId,
-          clinicIds: operatorProfile.clinicIds,
           verificationStatus: "pending",
         });
       } catch (error) {
@@ -255,6 +271,14 @@ export class AuthService {
       licenseNumber: input.licenseNumber,
       departmentId: input.departmentId,
       clinicIds: input.clinicIds,
+      ...(input.bio !== undefined ? { bio: input.bio } : {}),
+      ...(input.qualifications !== undefined
+        ? { qualifications: input.qualifications }
+        : {}),
+      ...(input.experienceYears !== undefined
+        ? { experienceYears: input.experienceYears }
+        : {}),
+      verificationSubmittedAt: this.now(),
     });
     return this.issueSession(user);
   }

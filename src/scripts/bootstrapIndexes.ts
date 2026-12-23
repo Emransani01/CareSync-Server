@@ -87,7 +87,7 @@ async function runCli(args: readonly string[]): Promise<number> {
   const serverConfig = await import("../config/env.js");
   const { config } = serverConfig;
 
-  await connectDatabase(config.mongodbUri);
+  await connectDatabase(config.mongodbUri, { dbName: config.mongodbDbName });
   try {
     if (mode === "apply") {
       const result = await applyIndexBootstrap();

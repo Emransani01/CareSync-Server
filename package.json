@@ -14,8 +14,12 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "doctors:staging:validate": "tsx src/scripts/validateDoctorStaging.ts",
     "seed": "tsx src/seed/runSeed.ts",
     "bootstrap:admin": "tsx src/scripts/bootstrapAdmin.ts",
+    "departments:bootstrap": "tsx src/scripts/bootstrapDepartments.ts",
+    "departments:bootstrap:apply": "tsx src/scripts/bootstrapDepartments.ts --apply",
+    "stale-holds:sweep": "tsx src/scripts/runStaleHoldSweep.ts",
     "indexes:plan": "tsx src/scripts/bootstrapIndexes.ts --plan",
     "indexes:verify": "tsx src/scripts/bootstrapIndexes.ts --verify",
     "indexes:apply": "tsx src/scripts/bootstrapIndexes.ts --apply"

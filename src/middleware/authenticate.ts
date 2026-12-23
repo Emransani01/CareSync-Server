@@ -30,6 +30,14 @@ export function createAuthenticateMiddleware(
     // browser, proxy, or CDN.
     response.setHeader("Cache-Control", "no-store");
     try {
+      // Several routers are stacked under `/operators/me`. Only the first
+      // matching mount performs JWT verification and the database lookup;
+      // later mounts reuse the authenticated request context (INT-001).
+      if (request.auth) {
+        next();
+        return;
+      }
+
       const authorization = request.header("authorization");
       if (!authorization) {
         throw authRequired();

@@ -1,5 +1,6 @@
 import { Types } from "mongoose";
 
+import { Department } from "../models/Department.model.js";
 import { OperatorProfile } from "../models/OperatorProfile.model.js";
 import { RefreshSession } from "../models/RefreshSession.model.js";
 import {
@@ -142,9 +143,33 @@ export function createMongooseAuthRepository(): AuthRepository {
         licenseNumber: input.licenseNumber,
         departmentId: new Types.ObjectId(input.departmentId),
         clinicIds: input.clinicIds.map((id) => new Types.ObjectId(id)),
+        ...(input.bio !== undefined ? { bio: input.bio } : {}),
+        ...(input.qualifications !== undefined
+          ? { qualifications: input.qualifications }
+          : {}),
+        ...(input.experienceYears !== undefined
+          ? { experienceYears: input.experienceYears }
+          : {}),
         verificationStatus: input.verificationStatus,
+        verificationSubmittedAt: input.verificationSubmittedAt,
         verificationDocumentIds: [],
       });
+    },
+
+    async findActiveDepartmentById(departmentId) {
+      if (!isObjectIdHex(departmentId)) {
+        return null;
+      }
+      const document = await Department.findOne({
+        _id: new Types.ObjectId(departmentId),
+        isActive: true,
+      })
+        .select({ name: 1 })
+        .lean()
+        .exec();
+      return document
+        ? { id: document._id.toString(), name: document.name }
+        : null;
     },
 
     async linkGoogleAccount(userId, googleId, verifiedAt) {

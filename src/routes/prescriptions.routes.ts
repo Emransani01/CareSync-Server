@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 
 import type { AuthService } from "../auth/authService.js";
 import type { PrescriptionService } from "../clinical/prescriptionService.js";
@@ -65,13 +65,20 @@ export function createPatientPrescriptionsRouter(
  * is resolved from the session operator's own consultation.
  */
 export function createOperatorPrescriptionsRouter(
-  dependencies: PrescriptionsRouterDependencies,
+  dependencies: PrescriptionsRouterDependencies & {
+    requireVerifiedOperator: RequestHandler;
+  },
 ): Router {
-  const { authService, config, prescriptionService } = dependencies;
+  const {
+    authService,
+    config,
+    prescriptionService,
+    requireVerifiedOperator,
+  } = dependencies;
   const router = Router();
   const authenticate = createAuthenticateMiddleware({ authService, config });
 
-  router.use(authenticate, requireRole("operator"));
+  router.use(authenticate, requireRole("operator"), requireVerifiedOperator);
 
   router.post(
     "/appointments/:appointmentId/prescriptions",

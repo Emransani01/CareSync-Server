@@ -107,6 +107,7 @@ export function createAdminVerificationDocumentsRouter(
     "/operators/:operatorId/verification-documents",
     asyncRoute(async (request, response) => {
       const result = await documentService.listOperatorDocuments(
+        adminActor(request),
         request.params.operatorId,
         request.query,
       );

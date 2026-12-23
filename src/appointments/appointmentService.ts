@@ -388,7 +388,8 @@ export class AppointmentService {
         ...toAppointmentDto(record),
         queuePosition: index + 1,
       })),
-      totalItems: result.items.length,
+      // True number of matching appointments, independent of the page cap.
+      totalItems: result.totalItems,
     };
   }
 

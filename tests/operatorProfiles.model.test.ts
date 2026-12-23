@@ -68,15 +68,36 @@ describe("OperatorProfile model registration and conventions", () => {
       "userId",
       "licenseNumber",
       "bio",
+      "professionalTitle",
       "qualifications",
       "experienceYears",
       "departmentId",
+      "specialtyDepartmentIds",
+      "directoryRecordType",
+      "directoryReviewStatus",
+      "directoryReviewedAt",
+      "directoryReviewedBy",
+      "directoryReviewReason",
+      "directoryReviewHistory",
+      "profileProvenance",
       "clinicIds",
       "verificationStatus",
       "verificationSubmittedAt",
+      "verificationRejectionReason",
       "verifiedAt",
       "verifiedBy",
       "verificationDocumentIds",
+      "verificationEvidenceHistory",
+      "bmdcRegistrationNumber",
+      "bmdcRegistrationNumberOriginal",
+      "bmdcConfirmationStatus",
+      "bmdcEvidenceSource",
+      "bmdcEvidenceType",
+      "bmdcEvidenceDocumentIds",
+      "bmdcConfirmedAt",
+      "bmdcConfirmedBy",
+      "bmdcRejectionReason",
+      "bmdcReviewHistory",
       "_id",
       "createdAt",
       "updatedAt",
@@ -161,6 +182,10 @@ describe("OperatorProfile fields, references, and validation", () => {
     expect(profile.licenseNumber).toBe("SYNTHETIC-LIC-0001");
     expect(profile.departmentId).toEqual(SYNTHETIC_DEPARTMENT_ID);
     expect(profile.qualifications).toEqual([]);
+    expect(profile.specialtyDepartmentIds).toEqual([]);
+    expect(profile.directoryRecordType).toBe("demo");
+    expect(profile.directoryReviewStatus).toBe("not_required");
+    expect(profile.profileProvenance).toEqual([]);
     expect(profile.clinicIds).toEqual([]);
     expect(profile.verificationStatus).toBe("pending");
     expect(profile.verificationDocumentIds).toEqual([]);
@@ -253,6 +278,100 @@ describe("OperatorProfile fields, references, and validation", () => {
     ).toBe(true);
   });
 
+  it("supports titles and additional unique specialties without repeating the primary department", async () => {
+    const title = new OperatorProfile(
+      validOperatorProfileInput({
+        professionalTitle: "  Consultant Cardiologist  ",
+        specialtyDepartmentIds: [new Types.ObjectId()],
+      }),
+    );
+    await expect(title.validate()).resolves.toBeUndefined();
+    expect(title.professionalTitle).toBe("Consultant Cardiologist");
+    expect(title.specialtyDepartmentIds).toHaveLength(1);
+
+    const duplicatePrimary = await validationErrorFor(
+      validOperatorProfileInput({
+        specialtyDepartmentIds: [SYNTHETIC_DEPARTMENT_ID],
+      }),
+    );
+    expect(duplicatePrimary.errors.specialtyDepartmentIds?.kind).toBe(
+      "user defined",
+    );
+  });
+
+  it("validates persistent provenance URLs and requires reviewers for reviewed claims", async () => {
+    const validSource = {
+      field: "name",
+      claimKey: "Synthetic Doctor",
+      sourceType: "hospital_website",
+      sourceUrl: "https://hospital.example.test/doctors/synthetic",
+      checkedAt: new Date("2026-12-01T10:00:00.000Z"),
+      pageLocator: "Doctor profile heading",
+      reviewStatus: "accepted",
+      reviewedAt: new Date("2026-12-02T10:00:00.000Z"),
+      reviewedBy: SYNTHETIC_VERIFIER_ID,
+      reviewHistory: [
+        {
+          decision: "accepted",
+          decidedAt: new Date("2026-12-02T10:00:00.000Z"),
+          decidedBy: SYNTHETIC_VERIFIER_ID,
+        },
+      ],
+    };
+    const profile = new OperatorProfile(
+      validOperatorProfileInput({ profileProvenance: [validSource] }),
+    );
+    await expect(profile.validate()).resolves.toBeUndefined();
+
+    const insecure = await validationErrorFor(
+      validOperatorProfileInput({
+        profileProvenance: [{ ...validSource, sourceUrl: "http://hospital.example.test" }],
+      }),
+    );
+    expect(
+      Object.keys(insecure.errors).some((path) => path.startsWith("profileProvenance")),
+    ).toBe(true);
+
+    const missingReviewer = await validationErrorFor(
+      validOperatorProfileInput({
+        profileProvenance: [
+          {
+            ...validSource,
+            reviewStatus: "accepted",
+            reviewedBy: undefined,
+            reviewedAt: undefined,
+            reviewHistory: [],
+          },
+        ],
+      }),
+    );
+    expect(
+      Object.keys(missingReviewer.errors).some((path) => path.startsWith("profileProvenance")),
+    ).toBe(true);
+  });
+
+  it("requires a separate review lifecycle for real records", async () => {
+    const legacyDemo = new OperatorProfile(validOperatorProfileInput());
+    await expect(legacyDemo.validate()).resolves.toBeUndefined();
+
+    const unreviewedReal = await validationErrorFor(
+      validOperatorProfileInput({
+        directoryRecordType: "real",
+        directoryReviewStatus: "not_required",
+      }),
+    );
+    expect(unreviewedReal.errors.directoryReviewStatus?.kind).toBe("user defined");
+
+    const approvedWithoutReviewer = await validationErrorFor(
+      validOperatorProfileInput({
+        directoryRecordType: "real",
+        directoryReviewStatus: "approved",
+        directoryReviewedAt: new Date(),
+      }),
+    );
+    expect(approvedWithoutReviewer.errors.directoryReviewedBy?.kind).toBe("user defined");
+  });
+
   it("accepts verified status only with verifiedAt and verifiedBy", async () => {
     const verifiedAt = new Date("2026-04-05T06:07:08.000Z");
     const profile = new OperatorProfile(
@@ -289,16 +408,45 @@ describe("OperatorProfile fields, references, and validation", () => {
 });
 
 describe("OperatorProfile security and duplicate safety", () => {
-  it("marks verificationDocumentIds as sensitive", () => {
-    expect(
-      OperatorProfile.schema.path("verificationDocumentIds")?.options.select,
-    ).toBe(false);
+  it("marks private verification evidence, provenance, and directory review history as sensitive", () => {
+    for (const field of [
+      "verificationDocumentIds",
+      "bmdcEvidenceDocumentIds",
+      "profileProvenance",
+      "directoryReviewHistory",
+      "directoryReviewedBy",
+      "directoryReviewReason",
+    ]) {
+      expect(OperatorProfile.schema.path(field)?.options.select).toBe(false);
+    }
   });
 
   it("removes verificationDocumentIds from JSON and plain-object serialization", () => {
     const profile = new OperatorProfile(
       validOperatorProfileInput({
         verificationDocumentIds: [SYNTHETIC_DOCUMENT_ID],
+        profileProvenance: [
+          {
+            field: "name",
+            claimKey: "Synthetic Doctor",
+            sourceType: "hospital_website",
+            sourceUrl: "https://private.example.test/profile",
+            checkedAt: new Date("2026-12-01T10:00:00.000Z"),
+            pageLocator: "Private locator",
+            reviewStatus: "pending",
+            reviewHistory: [],
+          },
+        ],
+        directoryReviewHistory: [
+          {
+            decision: "rejected",
+            decidedAt: new Date("2026-12-02T10:00:00.000Z"),
+            decidedBy: SYNTHETIC_VERIFIER_ID,
+            reason: "Internal reason",
+          },
+        ],
+        directoryReviewReason: "Current internal note",
+        directoryReviewedBy: SYNTHETIC_VERIFIER_ID,
       }),
     );
 
@@ -307,6 +455,12 @@ describe("OperatorProfile security and duplicate safety", () => {
 
     expect(json).not.toHaveProperty("verificationDocumentIds");
     expect(plain).not.toHaveProperty("verificationDocumentIds");
+    expect(json).not.toHaveProperty("profileProvenance");
+    expect(json).not.toHaveProperty("directoryReviewHistory");
+    expect(json).not.toHaveProperty("directoryReviewReason");
+    expect(json).not.toHaveProperty("directoryReviewedBy");
+    expect(JSON.stringify(json)).not.toContain("private.example.test");
+    expect(JSON.stringify(json)).not.toContain("Internal reason");
     expect(json).toMatchObject({
       licenseNumber: "SYNTHETIC-LIC-0001",
       verificationStatus: "pending",

@@ -5,6 +5,9 @@ node_modules/
 dist/
 build/
 
+# Local-only doctor candidate staging data (may contain personal information)
+.doctor-staging/
+
 # Testing
 coverage/
 

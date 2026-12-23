@@ -1,8 +1,18 @@
 import { parseWithZod } from "../utils/validation.js";
 import {
+  addOperatorProfileProvenanceSchema,
   operatorProfileUpdateSchema,
+  type AddOperatorProfileProvenanceInput,
   type OperatorProfileUpdateInput,
 } from "../validation/operator.schemas.js";
+import {
+  bmdcRegistrationSubmitSchema,
+  type BmdcRegistrationSubmitInput,
+} from "../validation/bmdc.schemas.js";
+import {
+  isValidNormalizedBmdcRegistrationNumber,
+  normalizeBmdcRegistrationNumber,
+} from "./bmdcRegistration.js";
 import {
   toOperatorOwnProfileDto,
   toOperatorPublicProfileDto,
@@ -11,28 +21,39 @@ import {
   type OperatorPublicProfileDto,
 } from "./operatorDtos.js";
 import {
+  bmdcRegistrationAlreadyInUse,
   clinicAlreadyAssociated,
   clinicAssociationLimitReached,
+  directoryApprovalRequired,
   invalidReference,
   operatorNotVerified,
   operatorProfileNotFound,
+  resubmissionNotAllowed,
   resourceNotFound,
+  verificationConflict,
 } from "./operatorErrors.js";
 import type {
   OperatorAccountUpdate,
   OperatorProfileUpdate,
   OperatorRepository,
 } from "./operatorRepository.js";
+import {
+  evaluateDirectoryReadiness,
+  requiredProfileClaims,
+} from "./profileProvenance.js";
 
 export interface OperatorProfileServiceDependencies {
   repository: OperatorRepository;
+  now?: () => Date;
 }
 
 export class OperatorProfileService {
   private readonly repository: OperatorRepository;
+  private readonly now: () => Date;
 
   constructor(dependencies: OperatorProfileServiceDependencies) {
     this.repository = dependencies.repository;
+    this.now = dependencies.now ?? (() => new Date());
   }
 
   /**
@@ -50,16 +71,32 @@ export class OperatorProfileService {
       throw operatorProfileNotFound();
     }
 
-    const [department, clinics] = await Promise.all([
+    const [department, specialties, clinics] = await Promise.all([
       this.repository.findDepartmentById(profile.departmentId),
+      this.repository.findDepartmentsByIds([
+        profile.departmentId,
+        ...profile.specialtyDepartmentIds,
+      ]),
       this.repository.findClinicsByIds(profile.clinicIds),
     ]);
 
-    return { account, profile, department, clinics };
+    return { account, profile, department, specialties, clinics };
+  }
+
+  private toOwnProfile(view: OperatorProfileView): OperatorOwnProfileDto {
+    const readiness =
+      view.profile.directoryRecordType === "real"
+        ? evaluateDirectoryReadiness(
+            view.profile,
+            view.account.name,
+            this.now(),
+          )
+        : undefined;
+    return toOperatorOwnProfileDto(view, readiness, this.now());
   }
 
   async getOwnProfile(userId: string): Promise<OperatorOwnProfileDto> {
-    return toOperatorOwnProfileDto(await this.loadView(userId));
+    return this.toOwnProfile(await this.loadView(userId));
   }
 
   async updateOwnProfile(
@@ -71,14 +108,47 @@ export class OperatorProfileService {
       rawInput,
     );
 
-    if (input.departmentId !== undefined) {
-      const departmentId = input.departmentId.toLowerCase();
-      const department =
-        await this.repository.findDepartmentById(departmentId);
-      if (!department) {
+    const currentProfile = await this.repository.findProfileByUserId(userId);
+    if (!currentProfile) {
+      throw operatorProfileNotFound();
+    }
+    const primaryDepartmentId =
+      input.departmentId?.toLowerCase() ?? currentProfile.departmentId;
+    const primaryDepartment = input.departmentId !== undefined
+      ? await this.repository.findDepartmentById(primaryDepartmentId)
+      : null;
+    if (
+      input.departmentId !== undefined &&
+      (!primaryDepartment || !primaryDepartment.isActive)
+    ) {
+      throw invalidReference(
+        "departmentId",
+        "The referenced active department does not exist.",
+      );
+    }
+    const specialtyDepartmentIds = (
+      input.specialtyDepartmentIds ?? currentProfile.specialtyDepartmentIds
+    ).map((id) => id.toLowerCase());
+    if (specialtyDepartmentIds.includes(primaryDepartmentId)) {
+      throw invalidReference(
+        "specialtyDepartmentIds",
+        "Additional specialties must not repeat the primary department.",
+      );
+    }
+    if (
+      input.specialtyDepartmentIds !== undefined &&
+      specialtyDepartmentIds.length > 0
+    ) {
+      const departments = await this.repository.findDepartmentsByIds(
+        specialtyDepartmentIds,
+      );
+      if (
+        departments.length !== specialtyDepartmentIds.length ||
+        departments.some((department) => !department.isActive)
+      ) {
         throw invalidReference(
-          "departmentId",
-          "The referenced department does not exist.",
+          "specialtyDepartmentIds",
+          "Every specialty must reference a distinct active department.",
         );
       }
     }
@@ -98,7 +168,15 @@ export class OperatorProfileService {
       update.set.qualifications = input.qualifications;
     }
     if (input.departmentId !== undefined) {
-      update.set.departmentId = input.departmentId.toLowerCase();
+      update.set.departmentId = primaryDepartmentId;
+    }
+    if (input.professionalTitle === null) {
+      update.unset.push("professionalTitle");
+    } else if (input.professionalTitle !== undefined) {
+      update.set.professionalTitle = input.professionalTitle;
+    }
+    if (input.specialtyDepartmentIds !== undefined) {
+      update.set.specialtyDepartmentIds = specialtyDepartmentIds;
     }
 
     // Personal/account fields live on the User document. They are sent as an
@@ -132,7 +210,49 @@ export class OperatorProfileService {
       throw operatorProfileNotFound();
     }
 
-    return toOperatorOwnProfileDto(await this.loadView(userId));
+    return this.toOwnProfile(await this.loadView(userId));
+  }
+
+  async submitProfileProvenance(
+    userId: string,
+    rawInput: unknown,
+  ): Promise<OperatorOwnProfileDto> {
+    const input: AddOperatorProfileProvenanceInput = parseWithZod(
+      addOperatorProfileProvenanceSchema,
+      rawInput,
+    );
+    const view = await this.loadView(userId);
+    const claimExists = requiredProfileClaims(
+      view.profile,
+      view.account.name,
+    ).some(
+      (claim) =>
+        claim.field === input.field && claim.claimKey === input.claimKey,
+    );
+    if (!claimExists) {
+      throw invalidReference(
+        "claimKey",
+        "The source must refer to a claim currently present on this profile.",
+      );
+    }
+    const checkedAt = new Date(input.checkedAt);
+    if (checkedAt.getTime() > this.now().getTime()) {
+      throw invalidReference("checkedAt", "Source check date cannot be in the future.");
+    }
+    const updated = await this.repository.addProfileProvenance({
+      userId,
+      source: { ...input, checkedAt },
+    });
+    if (updated === "limit-reached") {
+      throw invalidReference(
+        "profileProvenance",
+        "The maximum number of source references has been reached.",
+      );
+    }
+    if (!updated) {
+      throw operatorProfileNotFound();
+    }
+    return this.toOwnProfile(await this.loadView(userId));
   }
 
   /**
@@ -171,7 +291,7 @@ export class OperatorProfileService {
       throw clinicAssociationLimitReached();
     }
 
-    return toOperatorOwnProfileDto(await this.loadView(userId));
+    return this.toOwnProfile(await this.loadView(userId));
   }
 
   async removeClinicAssociation(
@@ -194,7 +314,104 @@ export class OperatorProfileService {
       throw resourceNotFound();
     }
 
-    return toOperatorOwnProfileDto(await this.loadView(userId));
+    return this.toOwnProfile(await this.loadView(userId));
+  }
+
+  /**
+   * Returns a rejected application to pending after the operator has updated
+   * its information. The previous rejection and verification outcome are
+   * cleared; the Admin remains the only actor that can verify.
+   */
+  async resubmitVerification(
+    userId: string,
+  ): Promise<OperatorOwnProfileDto> {
+    const profile = await this.repository.findProfileByUserId(userId);
+    if (!profile) {
+      throw operatorProfileNotFound();
+    }
+    if (profile.verificationStatus !== "rejected") {
+      throw resubmissionNotAllowed();
+    }
+
+    const updated = await this.repository.resubmitVerification({
+      userId,
+      submittedAt: this.now(),
+      audit: {
+        actorType: "user",
+        actorId: userId,
+        actorRole: "operator",
+        action: "operator.verification.resubmitted",
+        entityType: "OperatorProfile",
+        entityId: profile.id,
+        redactedSummary: "Operator resubmitted verification application",
+      },
+    });
+    if (!updated) {
+      throw verificationConflict();
+    }
+    return this.toOwnProfile(await this.loadView(userId));
+  }
+
+  /**
+   * Doctor self-scoped BM&DC registration submission or correction. The
+   * normalized number is checked for duplicate active claims before writing;
+   * changing a confirmed number resets the BM&DC confirmation to pending.
+   * No official BM&DC status is inferred from the submitted number alone.
+   */
+  async submitBmdcRegistration(
+    userId: string,
+    rawInput: unknown,
+  ): Promise<OperatorOwnProfileDto> {
+    const input: BmdcRegistrationSubmitInput = parseWithZod(
+      bmdcRegistrationSubmitSchema,
+      rawInput,
+    );
+    const originalNumber = input.registrationNumber.trim();
+    const normalizedNumber =
+      normalizeBmdcRegistrationNumber(originalNumber);
+    if (!isValidNormalizedBmdcRegistrationNumber(normalizedNumber)) {
+      throw invalidReference(
+        "registrationNumber",
+        "BM&DC registration number must contain 4 to 64 letters/digits separated by single hyphens after normalization.",
+      );
+    }
+
+    const profile = await this.repository.findProfileByUserId(userId);
+    if (!profile) {
+      throw operatorProfileNotFound();
+    }
+    const existingClaim =
+      await this.repository.findProfileByBmdcRegistrationNumber(
+        normalizedNumber,
+      );
+    if (existingClaim && existingClaim.userId !== userId) {
+      throw bmdcRegistrationAlreadyInUse();
+    }
+
+    // Audit summary deliberately omits the registration number itself.
+    const result = await this.repository.submitBmdcRegistration({
+      userId,
+      normalizedNumber,
+      originalNumber,
+      submittedAt: this.now(),
+      audit: {
+        actorType: "user",
+        actorId: userId,
+        actorRole: "operator",
+        action: "operator.bmdc.registration_submitted",
+        entityType: "OperatorProfile",
+        entityId: profile.id,
+        redactedSummary:
+          "Operator submitted BM&DC registration number for review",
+      },
+    });
+    if (result === "duplicate") {
+      throw bmdcRegistrationAlreadyInUse();
+    }
+    if (result === "missing-profile") {
+      throw operatorProfileNotFound();
+    }
+    return this.toOwnProfile(await this.loadView(userId));
   }
 
   /**
@@ -205,6 +422,14 @@ export class OperatorProfileService {
     const view = await this.loadView(userId);
     if (view.profile.verificationStatus !== "verified") {
       throw operatorNotVerified();
+    }
+    if (
+      view.profile.directoryRecordType === "real" &&
+      (view.profile.directoryReviewStatus !== "approved" ||
+        !view.profile.directoryApprovalExpiresAt ||
+        view.profile.directoryApprovalExpiresAt.getTime() <= this.now().getTime())
+    ) {
+      throw directoryApprovalRequired();
     }
     return toOperatorPublicProfileDto(view);
   }

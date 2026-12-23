@@ -67,6 +67,8 @@ describe("Clinic model registration and conventions", () => {
       "description",
       "address",
       "city",
+      "division",
+      "district",
       "location",
       "imageUrl",
       "imagePublicId",
@@ -100,6 +102,12 @@ describe("Clinic model registration and conventions", () => {
       ([fields]) =>
         "departmentIds" in fields && "verificationStatus" in fields,
     );
+    const locationStatusIndexes = indexes.filter(
+      ([fields]) =>
+        "division" in fields &&
+        "district" in fields &&
+        "verificationStatus" in fields,
+    );
 
     expect(slugIndexes).toHaveLength(1);
     expect(slugIndexes[0]?.[0]).toEqual({ slug: 1 });
@@ -129,6 +137,16 @@ describe("Clinic model registration and conventions", () => {
     });
     expect(departmentStatusIndexes[0]?.[1]).toMatchObject({
       name: "idx_clinics_departments_status",
+    });
+
+    expect(locationStatusIndexes).toHaveLength(1);
+    expect(locationStatusIndexes[0]?.[0]).toEqual({
+      division: 1,
+      district: 1,
+      verificationStatus: 1,
+    });
+    expect(locationStatusIndexes[0]?.[1]).toMatchObject({
+      name: "idx_clinics_division_district_status",
     });
   });
 
@@ -236,6 +254,64 @@ describe("Clinic fields, normalization, and validation", () => {
 
     const typeError = error.errors["location.type"] ?? error.errors.location;
     expect(typeError).toBeDefined();
+  });
+
+  it("accepts a valid structured Bangladesh location and normalizes slugs", async () => {
+    const clinic = new Clinic(
+      validClinicInput({
+        division: "  DHAKA  ",
+        district: "  DHAKA  ",
+      }),
+    );
+
+    await expect(clinic.validate()).resolves.toBeUndefined();
+    expect(clinic.division).toBe("dhaka");
+    expect(clinic.district).toBe("dhaka");
+    // Legacy free-text fields remain intact.
+    expect(clinic.city).toBe("Dhaka");
+    expect(clinic.address).toBe("123 Synthetic Road");
+  });
+
+  it("keeps legacy clinics without structured location valid", async () => {
+    const clinic = new Clinic(validClinicInput());
+
+    await expect(clinic.validate()).resolves.toBeUndefined();
+    expect(clinic.division).toBeUndefined();
+    expect(clinic.district).toBeUndefined();
+  });
+
+  it("rejects unknown divisions and districts", async () => {
+    const badDivision = await validationErrorFor(
+      validClinicInput({ division: "atlantis", district: "dhaka" }),
+    );
+    expect(badDivision.errors.division?.kind).toBe("enum");
+
+    const badDistrict = await validationErrorFor(
+      validClinicInput({ division: "dhaka", district: "atlantis" }),
+    );
+    expect(badDistrict.errors.district?.kind).toBe("user defined");
+  });
+
+  it("rejects a district that does not belong to the selected division", async () => {
+    const error = await validationErrorFor(
+      validClinicInput({ division: "dhaka", district: "khulna" }),
+    );
+
+    expect(error.errors.district?.kind).toBe("user defined");
+  });
+
+  it("rejects a partial structured location", async () => {
+    const divisionOnly = await validationErrorFor(
+      validClinicInput({ division: "dhaka" }),
+    );
+    expect(divisionOnly.errors.division).toBeDefined();
+    expect(divisionOnly.errors.district).toBeDefined();
+
+    const districtOnly = await validationErrorFor(
+      validClinicInput({ district: "dhaka" }),
+    );
+    expect(districtOnly.errors.division).toBeDefined();
+    expect(districtOnly.errors.district).toBeDefined();
   });
 
   it("supports department and verification document ObjectId arrays", async () => {

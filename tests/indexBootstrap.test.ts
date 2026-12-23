@@ -15,6 +15,7 @@ import { Appointment } from "../src/models/Appointment.model.js";
 import { Department } from "../src/models/Department.model.js";
 import { IdempotencyRecord } from "../src/models/IdempotencyRecord.model.js";
 import { Payment } from "../src/models/Payment.model.js";
+import { PaymentRecovery } from "../src/models/PaymentRecovery.model.js";
 import { RefreshSession } from "../src/models/RefreshSession.model.js";
 import { Refund } from "../src/models/Refund.model.js";
 import { ScheduleLock } from "../src/models/ScheduleLock.model.js";
@@ -38,6 +39,7 @@ const EXPECTED_MODEL_NAMES = [
   "Notification",
   "OperatorProfile",
   "Payment",
+  "PaymentRecovery",
   "Prescription",
   "RefreshSession",
   "Refund",
@@ -113,7 +115,7 @@ describe("index catalog", () => {
 
     expect(modelNames).toEqual(EXPECTED_MODEL_NAMES);
     expect(modelFiles).toEqual([...EXPECTED_MODEL_NAMES].sort());
-    expect(new Set(collectionNames).size).toBe(23);
+    expect(new Set(collectionNames).size).toBe(24);
     expect(INDEX_BOOTSTRAP_MODELS.every((model) => model.schema.options.autoIndex === false)).toBe(
       true,
     );
@@ -128,8 +130,8 @@ describe("index catalog", () => {
       })),
     );
 
-    expect(indexes).toHaveLength(75);
-    expect(indexes.filter((index) => index.unique)).toHaveLength(22);
+    expect(indexes).toHaveLength(82);
+    expect(indexes.filter((index) => index.unique)).toHaveLength(25);
     expect(indexes.every((index) => typeof index.name === "string" && index.name.length > 0)).toBe(
       true,
     );
@@ -160,10 +162,10 @@ describe("index bootstrap planning", () => {
     const plan = await planIndexBootstrap();
 
     expect(plan.totals).toEqual({
-      models: 23,
-      declaredIndexes: 75,
+      models: 24,
+      declaredIndexes: 82,
       present: 0,
-      missing: 75,
+      missing: 82,
       conflicts: 0,
       duplicateBlockers: 0,
       retainedExisting: 0,
@@ -202,11 +204,11 @@ describe("index bootstrap apply", () => {
 
     const firstApply = await applyIndexBootstrap();
     expect(firstApply.status).toBe("applied");
-    expect(firstApply.created).toHaveLength(75);
+    expect(firstApply.created).toHaveLength(82);
     expect(firstApply.plan.totals).toEqual({
-      models: 23,
-      declaredIndexes: 75,
-      present: 75,
+      models: 24,
+      declaredIndexes: 82,
+      present: 82,
       missing: 0,
       conflicts: 0,
       duplicateBlockers: 0,
@@ -263,6 +265,7 @@ describe("index bootstrap apply", () => {
       }),
     ).rejects.toMatchObject({ code: 11000 });
 
+    const pendingAppointmentId = objectId();
     const sparsePayment = {
       appointmentId: objectId(),
       patientId: objectId(),
@@ -274,13 +277,29 @@ describe("index bootstrap apply", () => {
       refundedAmountPoisha: 0,
     };
     await Payment.collection.insertMany([
-      { ...sparsePayment, _id: objectId() },
-      { ...sparsePayment, _id: objectId() },
-      { ...sparsePayment, _id: objectId(), tranId: "tran-unique-1" },
+      { ...sparsePayment, appointmentId: pendingAppointmentId, _id: objectId() },
+      { ...sparsePayment, appointmentId: objectId(), _id: objectId() },
+      { ...sparsePayment, appointmentId: objectId(), _id: objectId(), tranId: "tran-unique-1" },
     ]);
+    // One pending payment per appointment is enforced by the partial unique
+    // index; a later failed attempt for the same appointment is allowed.
     await expect(
       Payment.collection.insertOne({
         ...sparsePayment,
+        appointmentId: pendingAppointmentId,
+        _id: objectId(),
+      }),
+    ).rejects.toMatchObject({ code: 11000 });
+    await Payment.collection.insertOne({
+      ...sparsePayment,
+      appointmentId: pendingAppointmentId,
+      status: "failed",
+      _id: objectId(),
+    });
+    await expect(
+      Payment.collection.insertOne({
+        ...sparsePayment,
+        appointmentId: objectId(),
         _id: objectId(),
         tranId: "tran-unique-1",
       }),
@@ -323,7 +342,13 @@ describe("index bootstrap apply", () => {
     ).find((index) => index.name === "ttl_refresh_sessions_expires_at");
     expect(ttlIndex?.expireAfterSeconds).toBe(0);
 
-    for (const model of [IdempotencyRecord, Payment, Refund, ScheduleLock]) {
+    for (const model of [
+      IdempotencyRecord,
+      Payment,
+      PaymentRecovery,
+      Refund,
+      ScheduleLock,
+    ]) {
       const indexes = await model.collection.listIndexes().toArray();
       expect(
         indexes.some((index) => index.expireAfterSeconds !== undefined),
@@ -349,7 +374,7 @@ describe("index bootstrap apply", () => {
     };
     await Payment.collection.insertMany([
       { ...sharedPayment, _id: objectId() },
-      { ...sharedPayment, _id: objectId() },
+      { ...sharedPayment, status: "failed", _id: objectId() },
     ]);
 
     const plan = await planIndexBootstrap();
@@ -372,6 +397,36 @@ describe("index bootstrap apply", () => {
         appointmentId: sharedPayment.appointmentId,
       }),
     ).toBe(2);
+  }, 30_000);
+
+  it("flags duplicate pending payments for one appointment", async () => {
+    const appointmentId = objectId();
+    const payment = {
+      appointmentId,
+      patientId: objectId(),
+      operatorId: objectId(),
+      amountPoisha: 50000,
+      currency: "BDT",
+      method: "stripe",
+      status: "pending",
+      refundedAmountPoisha: 0,
+    };
+    await Payment.collection.insertMany([
+      { ...payment, _id: objectId() },
+      { ...payment, _id: objectId() },
+    ]);
+
+    const plan = await planIndexBootstrap();
+    const blocker = plan.duplicateBlockers.find(
+      (entry) =>
+        entry.indexName === "uniq_payments_one_pending_per_appointment",
+    );
+    expect(blocker).toMatchObject({
+      modelName: "Payment",
+      unique: true,
+      duplicateKeyCount: 1,
+      duplicateDocumentCount: 2,
+    });
   }, 30_000);
 
   it("flags duplicate active appointment slots while ignoring cancelled duplicates", async () => {

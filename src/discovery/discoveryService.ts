@@ -25,6 +25,7 @@ import {
   type PublicClinicListItemDto,
   type PublicDepartmentDetailDto,
   type PublicDepartmentListItemDto,
+  type PublicBmdcConfirmationDto,
   type PublicOperatorDetailDto,
   type PublicOperatorListItemDto,
 } from "./discoveryDtos.js";
@@ -123,6 +124,8 @@ export class DiscoveryService {
       ...(query.minFee !== undefined ? { minFeePoisha: query.minFee } : {}),
       ...(query.maxFee !== undefined ? { maxFeePoisha: query.maxFee } : {}),
       ...(query.city !== undefined ? { city: query.city } : {}),
+      ...(query.division !== undefined ? { division: query.division } : {}),
+      ...(query.district !== undefined ? { district: query.district } : {}),
       sortField: query.sort,
       sortDirection: query.order,
       skip,
@@ -140,6 +143,28 @@ export class DiscoveryService {
     return toOperatorDetailDto(record);
   }
 
+  /**
+   * Public-safe BM&DC evidence confirmation status. Pending, internally
+   * reviewed, and unverified doctors are all reported as
+   * `not_officially_confirmed`/404 (unverified doctors are indistinguishable
+   * from missing ones). No registration number or evidence is exposed.
+   */
+  async getBmdcConfirmation(
+    rawId: unknown,
+  ): Promise<PublicBmdcConfirmationDto> {
+    const id = parseWithZod(operatorIdParamSchema, rawId);
+    const record = await this.repository.findOperatorById(id);
+    if (!record) {
+      throw notFound();
+    }
+    return {
+      confirmationStatus:
+        record.bmdcEvidenceConfirmed === true
+          ? "officially_confirmed"
+          : "not_officially_confirmed",
+    };
+  }
+
   async listClinics(
     rawQuery: unknown,
   ): Promise<DiscoveryListResult<PublicClinicListItemDto>> {
@@ -151,6 +176,8 @@ export class DiscoveryService {
         ? { departmentId: query.departmentId }
         : {}),
       ...(query.city !== undefined ? { city: query.city } : {}),
+      ...(query.division !== undefined ? { division: query.division } : {}),
+      ...(query.district !== undefined ? { district: query.district } : {}),
       sortField: query.sort,
       sortDirection: query.order,
       skip,

@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+﻿import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import type { CookieOptions, Response } from "express";
 
@@ -17,7 +17,20 @@ export interface OAuthStatePayload {
   codeVerifier: string;
   mode: OAuthStateMode;
   userId?: string;
+  /**
+   * Optional allowlisted browser origin for the OAuth popup completion page.
+   * It is validated against CORS origins and never used as a redirect target.
+   */
+  clientOrigin?: string;
   issuedAt: number;
+}
+
+export interface AuthCookieSameSiteOptions {
+  /**
+   * Defaults to "strict". Google OAuth callback uses "lax" only so the browser
+   * stores cookies on the cross-site top-level return from Google.
+   */
+  sameSite?: "strict" | "lax";
 }
 
 export function generateCsrfToken(): string {
@@ -33,11 +46,14 @@ export function timingSafeEqualString(left: string, right: string): boolean {
   return timingSafeEqual(leftBuffer, rightBuffer);
 }
 
-export function buildRefreshCookieOptions(config: AuthConfig): CookieOptions {
+export function buildRefreshCookieOptions(
+  config: AuthConfig,
+  options: AuthCookieSameSiteOptions = {},
+): CookieOptions {
   return {
     httpOnly: true,
     secure: config.isProduction,
-    sameSite: "strict",
+    sameSite: options.sameSite ?? "strict",
     path: AUTH_COOKIE_PATH,
     maxAge: config.refreshTokenTtlSeconds * 1000,
   };
@@ -47,11 +63,14 @@ export function buildRefreshCookieOptions(config: AuthConfig): CookieOptions {
  * Non-HttpOnly by design so the frontend can copy this token into the
  * X-CSRF-Token header. It contains no authentication credential.
  */
-export function buildCsrfCookieOptions(config: AuthConfig): CookieOptions {
+export function buildCsrfCookieOptions(
+  config: AuthConfig,
+  options: AuthCookieSameSiteOptions = {},
+): CookieOptions {
   return {
     httpOnly: false,
     secure: config.isProduction,
-    sameSite: "strict",
+    sameSite: options.sameSite ?? "strict",
     path: CSRF_COOKIE_PATH,
     maxAge: config.refreshTokenTtlSeconds * 1000,
     ...(config.cookieDomain ? { domain: config.cookieDomain } : {}),
@@ -75,16 +94,17 @@ export function setAuthCookies(
   response: Response,
   tokens: { refreshToken: string; csrfToken: string },
   config: AuthConfig,
+  options: AuthCookieSameSiteOptions = {},
 ): void {
   response.cookie(
     config.refreshCookieName,
     tokens.refreshToken,
-    buildRefreshCookieOptions(config),
+    buildRefreshCookieOptions(config, options),
   );
   response.cookie(
     config.csrfCookieName,
     tokens.csrfToken,
-    buildCsrfCookieOptions(config),
+    buildCsrfCookieOptions(config, options),
   );
 }
 
@@ -152,6 +172,26 @@ function invalidOAuthState(): AppError {
   );
 }
 
+function isAllowedClientOrigin(
+  value: string,
+  config: AuthConfig,
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return false;
+  }
+  return config.corsOrigins.includes(parsed.origin);
+}
+
 export function verifySignedOAuthState(
   signedState: string,
   config: AuthConfig,
@@ -193,6 +233,7 @@ export function verifySignedOAuthState(
   const codeVerifier = payload.codeVerifier;
   const mode = payload.mode;
   const userId = payload.userId;
+  const clientOrigin = payload.clientOrigin;
   const issuedAt = payload.issuedAt;
 
   if (
@@ -204,6 +245,9 @@ export function verifySignedOAuthState(
     (mode === "link" &&
       (typeof userId !== "string" || !/^[a-f0-9]{24}$/i.test(userId))) ||
     (mode === "login" && userId !== undefined) ||
+    (clientOrigin !== undefined &&
+      (typeof clientOrigin !== "string" ||
+        !isAllowedClientOrigin(clientOrigin, config))) ||
     typeof issuedAt !== "number" ||
     !Number.isFinite(issuedAt)
   ) {
@@ -220,6 +264,9 @@ export function verifySignedOAuthState(
     codeVerifier,
     mode,
     ...(typeof userId === "string" ? { userId } : {}),
+    ...(typeof clientOrigin === "string"
+      ? { clientOrigin: new URL(clientOrigin).origin }
+      : {}),
     issuedAt,
   };
 }

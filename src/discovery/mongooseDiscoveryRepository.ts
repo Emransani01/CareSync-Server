@@ -11,6 +11,7 @@ import {
 } from "../models/Department.model.js";
 import { OperatorProfile } from "../models/OperatorProfile.model.js";
 import { COLLECTION_NAMES } from "../models/shared/collectionNames.js";
+import type { BmdcConfirmationStatus } from "../models/shared/enums.js";
 import { Slot } from "../models/Slot.model.js";
 import { User } from "../models/User.model.js";
 import {
@@ -94,6 +95,8 @@ interface ClinicLeanRow {
   description?: string;
   address: string;
   city: string;
+  division?: string;
+  district?: string;
   location: {
     type: "Point";
     coordinates: [number, number];
@@ -108,9 +111,14 @@ interface OperatorProfileLeanRow {
   userId: Types.ObjectId;
   bio?: string;
   qualifications?: string[];
+  professionalTitle?: string;
   experienceYears?: number;
   departmentId: Types.ObjectId;
+  specialtyDepartmentIds?: Types.ObjectId[];
+  directoryRecordType?: "demo" | "real";
+  directoryReviewStatus?: "not_required" | "pending" | "approved" | "rejected";
   clinicIds?: Types.ObjectId[];
+  bmdcConfirmationStatus?: BmdcConfirmationStatus;
 }
 
 interface OperatorUserLeanRow {
@@ -193,6 +201,7 @@ async function loadVerifiedClinicAssociations(
 
 async function loadAvailableFeeRanges(
   operatorIds: readonly Types.ObjectId[],
+  now: Date,
 ): Promise<Map<string, OperatorFeeRange>> {
   if (operatorIds.length === 0) {
     return new Map();
@@ -207,6 +216,8 @@ async function loadAvailableFeeRanges(
       $match: {
         operatorId: { $in: [...operatorIds] },
         status: AVAILABLE_SLOT_STATUS,
+        // Past slots are not bookable and must not affect the fee range.
+        startsAt: { $gt: now },
       },
     },
     {
@@ -230,6 +241,7 @@ async function loadAvailableFeeRanges(
 
 async function enrichOperatorRows(
   rows: readonly OperatorAggregationRow[],
+  now: Date,
 ): Promise<OperatorPublicRecord[]> {
   if (rows.length === 0) {
     return [];
@@ -237,7 +249,10 @@ async function enrichOperatorRows(
 
   const userObjectIds = rows.map((row) => row._id);
   const departmentIds = uniqueObjectIds(
-    rows.map((row) => row.profile.departmentId),
+    rows.flatMap((row) => [
+      row.profile.departmentId,
+      ...(row.profile.specialtyDepartmentIds ?? []),
+    ]),
   );
   const clinicIds = uniqueObjectIds(
     rows.flatMap((row) => row.profile.clinicIds ?? []),
@@ -246,12 +261,24 @@ async function enrichOperatorRows(
   const [departments, clinics, feeRanges] = await Promise.all([
     loadDepartmentSummaries(departmentIds),
     loadVerifiedClinicAssociations(clinicIds),
-    loadAvailableFeeRanges(userObjectIds),
+    loadAvailableFeeRanges(userObjectIds, now),
   ]);
 
   return rows.map((row) => {
     const id = row._id.toString();
     const department = departments.get(row.profile.departmentId.toString());
+    const specialties = uniqueObjectIds([
+      row.profile.departmentId,
+      ...(row.profile.specialtyDepartmentIds ?? []),
+    ])
+      .map((departmentId) => departments.get(departmentId.toString()))
+      .filter(
+        (item): item is PublicDepartmentSummary => Boolean(item),
+      )
+      .sort(
+        (left, right) =>
+          compareText(left.name, right.name) || compareText(left.id, right.id),
+      );
     const associatedClinics = (row.profile.clinicIds ?? [])
       .map((clinicId) => clinics.get(clinicId.toString()))
       .filter((clinic): clinic is OperatorClinicAssociation => Boolean(clinic))
@@ -266,13 +293,22 @@ async function enrichOperatorRows(
       name: row.name,
       ...(row.avatarUrl !== undefined ? { avatarUrl: row.avatarUrl } : {}),
       ...(row.profile.bio !== undefined ? { bio: row.profile.bio } : {}),
+      ...(row.profile.professionalTitle !== undefined
+        ? { professionalTitle: row.profile.professionalTitle }
+        : {}),
       qualifications: [...(row.profile.qualifications ?? [])],
       ...(row.profile.experienceYears !== undefined
         ? { experienceYears: row.profile.experienceYears }
         : {}),
+      directoryRecordType:
+        row.profile.directoryRecordType === "real" ? "real" : "demo",
       department: department ?? null,
+      specialties,
       clinics: associatedClinics,
       availableFeeRange: feeRanges.get(id) ?? null,
+      ...(row.profile.bmdcConfirmationStatus === "officially_confirmed"
+        ? { bmdcEvidenceConfirmed: true }
+        : {}),
       createdAt: row.createdAt,
     };
   });
@@ -338,6 +374,8 @@ async function enrichClinicRows(
         : {}),
       address: row.address,
       city: row.city,
+      ...(row.division !== undefined ? { division: row.division } : {}),
+      ...(row.district !== undefined ? { district: row.district } : {}),
       location: { longitude, latitude },
       ...(row.imageUrl !== undefined ? { imageUrl: row.imageUrl } : {}),
       departments: rowDepartments,
@@ -359,21 +397,50 @@ function toDepartmentRecord(row: DepartmentLeanRow): DepartmentPublicRecord {
 
 async function listOperatorRows(
   query: ListOperatorsQuery,
+  now: Date,
 ): Promise<{ rows: OperatorAggregationRow[]; totalItems: number }> {
   const profileMatch: Record<string, unknown> = {
     "profile.verificationStatus": "verified",
+    $or: [
+      { "profile.directoryRecordType": { $ne: "real" } },
+      {
+        "profile.directoryRecordType": "real",
+        "profile.directoryReviewStatus": "approved",
+        "profile.directoryApprovalExpiresAt": { $gt: now },
+      },
+    ],
   };
 
   if (query.departmentId) {
-    profileMatch["profile.departmentId"] = toObjectId(query.departmentId);
+    const departmentId = toObjectId(query.departmentId);
+    profileMatch.$and = [
+      {
+        $or: [
+          { "profile.departmentId": departmentId },
+          { "profile.specialtyDepartmentIds": departmentId },
+        ],
+      },
+    ];
   }
 
-  if (query.city) {
+  if (query.city || query.division || query.district) {
+    // A location filter matches only clinics that are themselves verified,
+    // so a doctor needs at least one verified clinic to appear for it.
+    const clinicFilter: QueryFilter<ClinicFields> = {
+      verificationStatus: "verified",
+    };
+    if (query.city) {
+      clinicFilter.city = caseInsensitiveExactPattern(query.city);
+    }
+    if (query.division) {
+      clinicFilter.division = query.division;
+    }
+    if (query.district) {
+      clinicFilter.district = query.district;
+    }
+
     const clinicIds = (
-      await Clinic.distinct("_id", {
-        verificationStatus: "verified",
-        city: caseInsensitiveExactPattern(query.city),
-      }).exec()
+      await Clinic.distinct("_id", clinicFilter).exec()
     ).map((value) => toObjectId(String(value)));
 
     if (clinicIds.length === 0) {
@@ -385,6 +452,7 @@ async function listOperatorRows(
   if (query.minFeePoisha !== undefined || query.maxFeePoisha !== undefined) {
     const slotMatch: Record<string, unknown> = {
       status: AVAILABLE_SLOT_STATUS,
+      startsAt: { $gt: now },
     };
     const feeMatch: Record<string, number> = {};
     if (query.minFeePoisha !== undefined) {
@@ -423,7 +491,11 @@ async function listOperatorRows(
     const pattern = caseInsensitiveContainsPattern(query.q);
     pipeline.push({
       $match: {
-        $or: [{ name: pattern }, { "profile.bio": pattern }],
+        $or: [
+        { name: pattern },
+        { "profile.professionalTitle": pattern },
+        { "profile.bio": pattern },
+      ],
       },
     });
   }
@@ -435,10 +507,15 @@ async function listOperatorRows(
       createdAt: 1,
       "profile.userId": 1,
       "profile.bio": 1,
+      "profile.professionalTitle": 1,
       "profile.qualifications": 1,
       "profile.experienceYears": 1,
       "profile.departmentId": 1,
+      "profile.specialtyDepartmentIds": 1,
+      "profile.directoryRecordType": 1,
+      "profile.directoryReviewStatus": 1,
       "profile.clinicIds": 1,
+      "profile.bmdcConfirmationStatus": 1,
     },
   });
 
@@ -458,12 +535,21 @@ async function listOperatorRows(
   };
 }
 
-export function createMongooseDiscoveryRepository(): DiscoveryRepository {
+export interface MongooseDiscoveryRepositoryOptions {
+  /** Clock used to exclude past slots; injectable for deterministic tests. */
+  now?: () => Date;
+}
+
+export function createMongooseDiscoveryRepository(
+  options: MongooseDiscoveryRepositoryOptions = {},
+): DiscoveryRepository {
+  const now = options.now ?? (() => new Date());
   return {
     async listOperators(query) {
-      const { rows, totalItems } = await listOperatorRows(query);
+      const at = now();
+      const { rows, totalItems } = await listOperatorRows(query, at);
       return {
-        items: await enrichOperatorRows(rows),
+        items: await enrichOperatorRows(rows, at),
         totalItems,
       };
     },
@@ -489,14 +575,27 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
       const profile = (await OperatorProfile.findOne({
         userId: user._id,
         verificationStatus: "verified",
+        $or: [
+          { directoryRecordType: { $ne: "real" } },
+          {
+            directoryRecordType: "real",
+            directoryReviewStatus: "approved",
+            directoryApprovalExpiresAt: { $gt: now() },
+          },
+        ],
       })
         .select({
           userId: 1,
           bio: 1,
+          professionalTitle: 1,
           qualifications: 1,
           experienceYears: 1,
           departmentId: 1,
+          specialtyDepartmentIds: 1,
+          directoryRecordType: 1,
+          directoryReviewStatus: 1,
           clinicIds: 1,
+          bmdcConfirmationStatus: 1,
         })
         .lean()
         .exec()) as unknown as OperatorProfileLeanRow | null;
@@ -505,17 +604,20 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
         return null;
       }
 
-      const records = await enrichOperatorRows([
-        {
-          _id: user._id,
-          name: user.name,
-          ...(user.avatarUrl !== undefined
-            ? { avatarUrl: user.avatarUrl }
-            : {}),
-          createdAt: user.createdAt,
-          profile,
-        },
-      ]);
+      const records = await enrichOperatorRows(
+        [
+          {
+            _id: user._id,
+            name: user.name,
+            ...(user.avatarUrl !== undefined
+              ? { avatarUrl: user.avatarUrl }
+              : {}),
+            createdAt: user.createdAt,
+            profile,
+          },
+        ],
+        now(),
+      );
       return records[0] ?? null;
     },
 
@@ -529,6 +631,12 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
       }
       if (query.city) {
         filter.city = caseInsensitiveExactPattern(query.city);
+      }
+      if (query.division) {
+        filter.division = query.division;
+      }
+      if (query.district) {
+        filter.district = query.district;
       }
       if (query.q) {
         const pattern = caseInsensitiveContainsPattern(query.q);
@@ -553,6 +661,8 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
             description: 1,
             address: 1,
             city: 1,
+            division: 1,
+            district: 1,
             location: 1,
             imageUrl: 1,
             departmentIds: 1,
@@ -587,6 +697,8 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
           description: 1,
           address: 1,
           city: 1,
+          division: 1,
+          district: 1,
           location: 1,
           imageUrl: 1,
           departmentIds: 1,
@@ -614,6 +726,8 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
           description: 1,
           address: 1,
           city: 1,
+          division: 1,
+          district: 1,
           location: 1,
           imageUrl: 1,
           departmentIds: 1,
@@ -631,7 +745,9 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
     },
 
     async listDepartments(query: ListDepartmentsQuery) {
-      const filter: QueryFilter<DepartmentFields> = {};
+      // Deactivated departments are platform configuration only; the public
+      // API never exposes them.
+      const filter: QueryFilter<DepartmentFields> = { isActive: true };
       if (query.q) {
         const pattern = caseInsensitiveContainsPattern(query.q);
         filter.$or = [{ name: pattern }, { description: pattern }];
@@ -663,7 +779,10 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
       if (!isObjectIdHex(id)) {
         return null;
       }
-      const row = (await Department.findOne({ _id: toObjectId(id) })
+      const row = (await Department.findOne({
+        _id: toObjectId(id),
+        isActive: true,
+      })
         .select({ name: 1, slug: 1, description: 1, icon: 1 })
         .lean()
         .exec()) as unknown as DepartmentLeanRow | null;
@@ -671,7 +790,7 @@ export function createMongooseDiscoveryRepository(): DiscoveryRepository {
     },
 
     async findDepartmentBySlug(slug) {
-      const row = (await Department.findOne({ slug })
+      const row = (await Department.findOne({ slug, isActive: true })
         .select({ name: 1, slug: 1, description: 1, icon: 1 })
         .lean()
         .exec()) as unknown as DepartmentLeanRow | null;

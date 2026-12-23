@@ -56,16 +56,30 @@ export interface PublicOperatorListItemDto {
   name: string;
   avatarUrl?: string;
   bio?: string;
+  professionalTitle?: string;
   qualifications: string[];
   experienceYears?: number;
+  /** Explicit classification; legacy records are projected as demo. */
+  directoryRecordType: "demo" | "real";
   department: PublicDepartmentSummaryDto | null;
+  specialties: PublicDepartmentSummaryDto[];
   clinics: OperatorClinicListItemDto[];
   availableFeeRange: OperatorFeeRangeDto | null;
+  /** True only when authoritative BM&DC evidence was reviewed and approved. */
+  bmdcEvidenceConfirmed?: boolean;
 }
 
 export interface PublicOperatorDetailDto
   extends Omit<PublicOperatorListItemDto, "clinics"> {
   clinics: OperatorClinicDetailDto[];
+}
+
+/**
+ * Public BM&DC evidence status. Never exposes registration numbers, private
+ * evidence, or reviewer identity, and never claims BM&DC issued the status.
+ */
+export interface PublicBmdcConfirmationDto {
+  confirmationStatus: "officially_confirmed" | "not_officially_confirmed";
 }
 
 export interface PublicClinicLocationDto {
@@ -80,6 +94,8 @@ export interface PublicClinicListItemDto {
   description?: string;
   address: string;
   city: string;
+  division?: string;
+  district?: string;
   location: PublicClinicLocationDto;
   imageUrl?: string;
   departments: PublicDepartmentSummaryDto[];
@@ -151,11 +167,16 @@ export function toOperatorListItemDto(
     name: record.name,
     ...(record.avatarUrl !== undefined ? { avatarUrl: record.avatarUrl } : {}),
     ...(record.bio !== undefined ? { bio: record.bio } : {}),
+    ...(record.professionalTitle !== undefined
+      ? { professionalTitle: record.professionalTitle }
+      : {}),
     qualifications: [...record.qualifications],
     ...(record.experienceYears !== undefined
       ? { experienceYears: record.experienceYears }
       : {}),
+    directoryRecordType: record.directoryRecordType,
     department: toPublicDepartmentSummary(record.department),
+    specialties: toPublicDepartmentList(record.specialties),
     clinics: uniqueById(record.clinics).map((clinic) => ({
       id: clinic.id,
       name: clinic.name,
@@ -169,6 +190,9 @@ export function toOperatorListItemDto(
           maxPoisha: record.availableFeeRange.maxPoisha,
         }
       : null,
+    ...(record.bmdcEvidenceConfirmed === true
+      ? { bmdcEvidenceConfirmed: true }
+      : {}),
   };
 }
 
@@ -199,6 +223,8 @@ export function toClinicListItemDto(
       : {}),
     address: record.address,
     city: record.city,
+    ...(record.division !== undefined ? { division: record.division } : {}),
+    ...(record.district !== undefined ? { district: record.district } : {}),
     location: toPublicClinicLocation(record.location),
     ...(record.imageUrl !== undefined ? { imageUrl: record.imageUrl } : {}),
     departments: toPublicDepartmentList(record.departments),

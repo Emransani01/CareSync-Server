@@ -24,6 +24,58 @@ export const VERIFICATION_STATUSES = [
 ] as const;
 export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
 
+/** Directory classification is separate from CareSync credential review. */
+export const DOCTOR_DIRECTORY_RECORD_TYPES = ["demo", "real"] as const;
+export type DoctorDirectoryRecordType =
+  (typeof DOCTOR_DIRECTORY_RECORD_TYPES)[number];
+
+export const DOCTOR_DIRECTORY_REVIEW_STATUSES = [
+  "not_required",
+  "pending",
+  "approved",
+  "rejected",
+] as const;
+export type DoctorDirectoryReviewStatus =
+  (typeof DOCTOR_DIRECTORY_REVIEW_STATUSES)[number];
+
+export const PROFILE_PROVENANCE_FIELDS = [
+  "name",
+  "professionalTitle",
+  "bio",
+  "qualifications",
+  "experienceYears",
+  "departmentId",
+  "specialtyDepartmentIds",
+  "clinicAffiliations",
+] as const;
+export type ProfileProvenanceField =
+  (typeof PROFILE_PROVENANCE_FIELDS)[number];
+
+export const PROFILE_PROVENANCE_SOURCE_TYPES = [
+  "bmdc_public_resource",
+  "government_facility_registry",
+  "hospital_website",
+  "medical_college_website",
+  "clinic_website",
+  "doctor_submitted",
+  "other_institutional",
+] as const;
+export type ProfileProvenanceSourceType =
+  (typeof PROFILE_PROVENANCE_SOURCE_TYPES)[number];
+
+export const PROFILE_PROVENANCE_REVIEW_STATUSES = [
+  "pending",
+  "accepted",
+  "rejected",
+  "conflict",
+  "stale",
+] as const;
+export type ProfileProvenanceReviewStatus =
+  (typeof PROFILE_PROVENANCE_REVIEW_STATUSES)[number];
+
+/** Freshness policy for publicly approved profile claims. */
+export const PROFILE_PROVENANCE_STALE_AFTER_DAYS = 365;
+
 export const CONSULTATION_MODES = ["online", "in_person"] as const;
 export type ConsultationMode = (typeof CONSULTATION_MODES)[number];
 
@@ -156,9 +208,46 @@ export const VERIFICATION_DOCUMENT_TYPES = [
   "government_id",
   "clinic_affiliation_proof",
   "other",
+  "bmdc_registration_certificate",
+  "bmdc_verification_letter",
+  "bmdc_official_portal_record",
 ] as const;
 export type VerificationDocumentType =
   (typeof VERIFICATION_DOCUMENT_TYPES)[number];
+
+/**
+ * BM&DC registration review lifecycle, stored on the existing OperatorProfile.
+ *
+ * This is deliberately separate from `VERIFICATION_STATUSES`: CareSync's
+ * internal verification review and any statement about authoritative BM&DC
+ * evidence are distinct facts. `officially_confirmed` means an admin reviewed
+ * authoritative BM&DC-issued evidence; it is NOT a confirmation issued by
+ * BM&DC and CareSync is not BM&DC's official verification service.
+ */
+export const BMDC_CONFIRMATION_STATUSES = [
+  "not_submitted",
+  "pending",
+  "internally_reviewed",
+  "officially_confirmed",
+  "rejected",
+] as const;
+export type BmdcConfirmationStatus =
+  (typeof BMDC_CONFIRMATION_STATUSES)[number];
+
+export const BMDC_EVIDENCE_SOURCES = [
+  "operator_upload",
+  "bmdc_official_document",
+  "bmdc_official_portal",
+] as const;
+export type BmdcEvidenceSource = (typeof BMDC_EVIDENCE_SOURCES)[number];
+
+export const BMDC_EVIDENCE_TYPES = [
+  "registration_certificate",
+  "verification_letter",
+  "official_portal_record",
+  "other",
+] as const;
+export type BmdcEvidenceType = (typeof BMDC_EVIDENCE_TYPES)[number];
 
 export const CLINICAL_RECORD_TYPES = [
   "medical_history",

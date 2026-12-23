@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+import {
+  districtBelongsToDivision,
+  DISTRICT_SLUGS,
+  DIVISION_SLUGS,
+} from "../locations/bangladeshLocations.js";
 import { SLUG_PATTERN } from "../models/shared/slug.js";
 import { objectIdSchema } from "./auth.schemas.js";
 
@@ -94,6 +99,26 @@ const cityQuery = z
   )
   .optional();
 
+const divisionQuery = z.enum([...DIVISION_SLUGS]).optional();
+const districtQuery = z.enum([...DISTRICT_SLUGS]).optional();
+
+function addLocationIssue(
+  value: { division?: string; district?: string },
+  context: z.RefinementCtx,
+): void {
+  if (
+    value.division !== undefined &&
+    value.district !== undefined &&
+    !districtBelongsToDivision(value.district, value.division)
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["district"],
+      message: "district must belong to the selected division.",
+    });
+  }
+}
+
 function addFeeRangeIssue(
   value: { minFee?: number; maxFee?: number },
   context: z.RefinementCtx,
@@ -118,23 +143,31 @@ export const operatorListQuerySchema = z
     minFee: feeQuery("minFee"),
     maxFee: feeQuery("maxFee"),
     city: cityQuery,
+    division: divisionQuery,
+    district: districtQuery,
     sort: z.enum(OPERATOR_SORT_FIELDS).default("name"),
     order: z.enum(DISCOVERY_SORT_DIRECTIONS).default("asc"),
     ...paginationFields,
   })
   .strict()
-  .superRefine(addFeeRangeIssue);
+  .superRefine((value, context) => {
+    addFeeRangeIssue(value, context);
+    addLocationIssue(value, context);
+  });
 
 export const clinicListQuerySchema = z
   .object({
     q: searchQuery,
     departmentId: objectIdSchema.optional(),
     city: cityQuery,
+    division: divisionQuery,
+    district: districtQuery,
     sort: z.enum(CLINIC_SORT_FIELDS).default("name"),
     order: z.enum(DISCOVERY_SORT_DIRECTIONS).default("asc"),
     ...paginationFields,
   })
-  .strict();
+  .strict()
+  .superRefine(addLocationIssue);
 
 export const departmentListQuerySchema = z
   .object({

@@ -1,4 +1,4 @@
-import { Router, type Request, type Response } from "express";
+import { Router, type Request, type RequestHandler, type Response } from "express";
 
 import type { AuthService } from "../auth/authService.js";
 import type { ConsultationNoteService } from "../clinical/consultationNoteService.js";
@@ -93,13 +93,20 @@ export function createPatientConsultationNotesRouter(
  * `/api/v1/operators/me`. Notes belong to the operator's own appointment.
  */
 export function createOperatorConsultationNotesRouter(
-  dependencies: ConsultationNotesRouterDependencies,
+  dependencies: ConsultationNotesRouterDependencies & {
+    requireVerifiedOperator: RequestHandler;
+  },
 ): Router {
-  const { authService, config, consultationNoteService } = dependencies;
+  const {
+    authService,
+    config,
+    consultationNoteService,
+    requireVerifiedOperator,
+  } = dependencies;
   const router = Router();
   const authenticate = createAuthenticateMiddleware({ authService, config });
 
-  router.use(authenticate, requireRole("operator"));
+  router.use(authenticate, requireRole("operator"), requireVerifiedOperator);
 
   router.post(
     "/appointments/:appointmentId/consultation-notes",

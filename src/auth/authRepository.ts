@@ -48,12 +48,21 @@ export interface UserProfileUpdate {
   unset: ("phone" | "bio" | "avatarUrl")[];
 }
 
+export interface ActiveDepartmentRecord {
+  id: string;
+  name: string;
+}
+
 export interface CreateOperatorProfileInput {
   userId: string;
   licenseNumber: string;
   departmentId: string;
   clinicIds: readonly string[];
+  bio?: string;
+  qualifications?: string[];
+  experienceYears?: number;
   verificationStatus: "pending";
+  verificationSubmittedAt: Date;
 }
 
 export interface RefreshSessionRecord {
@@ -95,6 +104,10 @@ export interface AuthRepository {
   /** Compensating rollback for a just-created operator user if profile creation fails. */
   deleteUserById(userId: string): Promise<void>;
   createOperatorProfile(input: CreateOperatorProfileInput): Promise<void>;
+  /** Returns only an existing, active department; used to validate registration. */
+  findActiveDepartmentById(
+    departmentId: string,
+  ): Promise<ActiveDepartmentRecord | null>;
   linkGoogleAccount(
     userId: string,
     googleId: string,

@@ -195,6 +195,7 @@ interface DocumentBody {
   document: {
     id: string;
     operatorId: string;
+    sizeBytes?: number;
     storageKey?: string;
     storageProvider?: string;
   };
@@ -246,6 +247,86 @@ describe("verification document HTTP access control", () => {
       403,
       "AUTH_FORBIDDEN",
     );
+  });
+});
+
+describe("verification document transport limits", () => {
+  it("accepts a valid document larger than 1 MB up to the 2 MB limit", async () => {
+    const context = await startTestApp();
+    const operator = await seedOperator(context);
+    const largePdf = Buffer.concat([
+      Buffer.from("%PDF-1.4\n"),
+      Buffer.alloc(1_200_000, 0x20),
+      Buffer.from("\n%%EOF\n"),
+    ]);
+
+    const uploaded = await request(context.baseUrl, "POST", OPERATOR_PATH, {
+      token: operator.token,
+      body: uploadPayload({ contentBase64: largePdf.toString("base64") }),
+    });
+    expect(uploaded.status).toBe(201);
+    expect(dataOf<DocumentBody>(uploaded).document.sizeBytes).toBe(
+      largePdf.length,
+    );
+  });
+
+  it("rejects a document larger than 2 MB at validation", async () => {
+    const context = await startTestApp();
+    const operator = await seedOperator(context);
+    const oversized = Buffer.concat([
+      Buffer.from("%PDF-1.4\n"),
+      Buffer.alloc(2 * 1024 * 1024, 0x20),
+    ]);
+
+    expectError(
+      await request(context.baseUrl, "POST", OPERATOR_PATH, {
+        token: operator.token,
+        body: uploadPayload({ contentBase64: oversized.toString("base64") }),
+      }),
+      400,
+      "VALIDATION_ERROR",
+    );
+  });
+
+  it("keeps the global 1 MB JSON limit for other routes", async () => {
+    const context = await startTestApp();
+    expectError(
+      await request(context.baseUrl, "POST", "/api/v1/auth/register/patient", {
+        body: {
+          name: "x".repeat(1_100_000),
+          email: "body-limit@example.test",
+          password: "Synthetic-Password1!",
+        },
+      }),
+      413,
+      "PAYLOAD_TOO_LARGE",
+    );
+  });
+
+  it("rate limits uploads without blocking document listing", async () => {
+    const context = await startTestApp();
+    const operator = await seedOperator(context);
+
+    for (let index = 0; index < 20; index += 1) {
+      const rejected = await request(context.baseUrl, "POST", OPERATOR_PATH, {
+        token: operator.token,
+        body: {},
+      });
+      expect(rejected.status).toBe(400);
+    }
+    expectError(
+      await request(context.baseUrl, "POST", OPERATOR_PATH, {
+        token: operator.token,
+        body: {},
+      }),
+      429,
+      "UPLOAD_RATE_LIMITED",
+    );
+
+    const listed = await request(context.baseUrl, "GET", OPERATOR_PATH, {
+      token: operator.token,
+    });
+    expect(listed.status).toBe(200);
   });
 });
 
@@ -312,6 +393,7 @@ describe("verification document HTTP workflow", () => {
       context.documentRepository.audits.map((audit) => audit.action),
     ).toEqual([
       "verification_document.uploaded",
+      "verification_document.listed",
       "verification_document.inspected",
       "verification_document.downloaded",
     ]);

@@ -1,6 +1,9 @@
 import { Types } from "mongoose";
 
-import type { AuditLogInput } from "../../src/operators/operatorRepository.js";
+import type {
+  AuditLogInput,
+  OperatorRepository,
+} from "../../src/operators/operatorRepository.js";
 import type {
   CreateVerificationDocumentCommand,
   ListVerificationDocumentsQuery,
@@ -42,6 +45,18 @@ export class InMemoryVerificationDocumentRepository
   public readonly referencedDocumentIds = new Set<string>();
   public failNextCreate = false;
   public failNextAuditAppend = false;
+
+  /** Optional shared profile repository for BM&DC/verification reference checks. */
+  private readonly operatorRepository?: Pick<
+    OperatorRepository,
+    "findProfileByUserId"
+  >;
+
+  constructor(
+    operatorRepository?: Pick<OperatorRepository, "findProfileByUserId">,
+  ) {
+    this.operatorRepository = operatorRepository;
+  }
 
   async createDocument(
     command: CreateVerificationDocumentCommand,
@@ -138,7 +153,39 @@ export class InMemoryVerificationDocumentRepository
   }
 
   async countProfileReferences(documentId: string): Promise<number> {
-    return this.referencedDocumentIds.has(documentId) ? 1 : 0;
+    if (this.referencedDocumentIds.has(documentId)) {
+      return 1;
+    }
+    if (!this.operatorRepository) {
+      return 0;
+    }
+    // Only profiles that reference this document are loaded; no separate
+    // reference registry is needed, mirroring the Mongoose $or query.
+    const operatorIds = Array.from(
+      new Set(this.records.map((record) => record.operatorId)),
+    );
+    for (const operatorId of operatorIds) {
+      const profile = await this.operatorRepository.findProfileByUserId(
+        operatorId,
+      );
+      if (!profile) {
+        continue;
+      }
+      const referenced = [
+        ...(profile.verificationDocumentIds ?? []),
+        ...(profile.bmdcEvidenceDocumentIds ?? []),
+        ...(profile.verificationEvidenceHistory ?? []).flatMap(
+          (entry) => entry.documentIds,
+        ),
+        ...(profile.bmdcReviewHistory ?? []).flatMap(
+          (entry) => entry.documentIds,
+        ),
+      ];
+      if (referenced.some((id) => id === documentId)) {
+        return 1;
+      }
+    }
+    return 0;
   }
 
   async appendAudit(audit: AuditLogInput): Promise<void> {
