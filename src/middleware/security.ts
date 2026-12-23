@@ -1,11 +1,11 @@
 import cors, { type CorsOptions } from "cors";
 import type { RequestHandler } from "express";
-import helmet from "helmet";
+import * as helmet from "helmet";
 
 import { AppError } from "../utils/appError.js";
 
 export function createHelmetMiddleware(): RequestHandler {
-  return helmet();
+  return helmet.default();
 }
 
 export function createCorsMiddleware(
