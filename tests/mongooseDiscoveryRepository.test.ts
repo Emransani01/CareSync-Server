@@ -207,12 +207,17 @@ describe("mongoose discovery repository - operators", () => {
 
     const clinicDistinctFilter = clinicDistinctSpy.mock.calls[0]?.[1] as {
       verificationStatus: string;
-      city: RegExp;
+      $or: Array<Record<string, RegExp>>;
     };
     expect(clinicDistinctSpy).toHaveBeenCalledWith("_id", expect.any(Object));
     expect(clinicDistinctFilter.verificationStatus).toBe("verified");
-    expect(clinicDistinctFilter.city.source).toBe("^Dhaka$");
-    expect(clinicDistinctFilter.city.flags).toBe("i");
+    expect(clinicDistinctFilter.$or).toEqual([
+      { city: /Dhaka/i },
+      { upazila: /Dhaka/i },
+      { district: /Dhaka/i },
+      { division: /Dhaka/i },
+      { address: /Dhaka/i },
+    ]);
 
     expect(slotDistinctSpy).toHaveBeenCalledWith("operatorId", {
       status: "available",

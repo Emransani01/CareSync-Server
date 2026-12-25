@@ -119,11 +119,13 @@ function renderGoogleCallbackCompletionPage(input: {
   ok: boolean;
   mode?: "login" | "link";
   message: string;
+  code?: string;
 }): string {
   const payload = {
     type: "caresync:google-oauth",
     ok: input.ok,
     ...(input.mode ? { mode: input.mode } : {}),
+    ...(!input.ok && input.code ? { code: input.code } : {}),
   };
   const targetOrigin = input.clientOrigin
     ? JSON.stringify(input.clientOrigin)
@@ -373,6 +375,7 @@ export function createAuthRouter(
           sendGoogleCallbackHtml(response, appError.statusCode, {
             ok: false,
             message: appError.message,
+            code: appError.code,
           });
           return;
         }
@@ -395,10 +398,15 @@ export function createAuthRouter(
         });
       } catch (callbackError) {
         clearOAuthStateCookie(response, config);
-        if (html && callbackError instanceof AppError) {
-          sendGoogleCallbackHtml(response, callbackError.statusCode, {
+        if (html) {
+          const appError =
+            callbackError instanceof AppError ? callbackError : undefined;
+          sendGoogleCallbackHtml(response, appError?.statusCode ?? 502, {
             ok: false,
-            message: callbackError.message,
+            message:
+              appError?.message ??
+              "Google sign-in could not be completed. Please try again.",
+            code: appError?.code ?? "GOOGLE_OAUTH_FAILED",
           });
           return;
         }

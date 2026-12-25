@@ -852,6 +852,21 @@ describe("Google OAuth HTTP routes", () => {
       success: false,
       error: { code: "AUTH_OAUTH_DENIED" },
     });
+    const popupDenial = await fetch(
+      `${baseUrl}/api/v1/auth/google/callback?error=access_denied&state=synthetic-state`,
+      {
+        headers: {
+          accept: "text/html",
+          cookie: buildCookieHeader({
+            [config.oauthStateCookieName]: stateCookie,
+          }),
+        },
+      },
+    );
+    expect(popupDenial.status).toBe(400);
+    const popupHtml = await popupDenial.text();
+    expect(popupHtml).toContain('"code":"AUTH_OAUTH_DENIED"');
+    expect(popupHtml).not.toContain("access_denied");
     const cleared = parseSetCookieHeaders(denial).find((header) =>
       header.startsWith(`${config.oauthStateCookieName}=`),
     );

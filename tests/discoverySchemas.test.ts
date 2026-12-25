@@ -81,6 +81,15 @@ describe("discovery query schemas", () => {
     });
   });
 
+  it("accepts a manually entered city, area, district, or location up to the city limit", () => {
+    expect(
+      operatorListQuerySchema.parse({ city: "  Dhanmondi, Dhaka  " }).city,
+    ).toBe("Dhanmondi, Dhaka");
+    expect(
+      operatorListQuerySchema.parse({ city: "x".repeat(100) }).city,
+    ).toHaveLength(100);
+  });
+
   it("validates canonical division/district identifiers and their relationship", () => {
     expect(operatorListQuerySchema.parse({ division: "dhaka" }).division).toBe("dhaka");
     expect(operatorListQuerySchema.parse({ district: "gazipur" }).district).toBe("gazipur");

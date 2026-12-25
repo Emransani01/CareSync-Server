@@ -438,7 +438,14 @@ async function listOperatorRows(
       verificationStatus: "verified",
     };
     if (query.city) {
-      clinicFilter.city = caseInsensitiveExactPattern(query.city);
+      const locationPattern = caseInsensitiveContainsPattern(query.city);
+      clinicFilter.$or = [
+        { city: locationPattern },
+        { upazila: locationPattern },
+        { district: locationPattern },
+        { division: locationPattern },
+        { address: locationPattern },
+      ];
     }
     if (query.division) {
       clinicFilter.division = query.division;
