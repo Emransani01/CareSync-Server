@@ -1,8 +1,9 @@
 import type { Server } from "node:http";
+import type { Express } from "express";
 
 import mongoose from "mongoose";
 
-import { createApp } from "./app.js";
+import { createApp } from "./application.js";
 import { AppointmentService } from "./appointments/appointmentService.js";
 import { createMongooseAppointmentRepository } from "./appointments/mongooseAppointmentRepository.js";
 import {
@@ -116,7 +117,7 @@ async function start(): Promise<void> {
 
   await connectDatabase(config.mongodbUri, { dbName: config.mongodbDbName });
 
-  const app = createApp({ trustProxyHops: config.trustProxyHops });
+  const app: Express = createApp({ trustProxyHops: config.trustProxyHops });
   const server = app.listen(config.port, () => {
     console.log(
       "\x1b[32m%s\x1b[0m",
