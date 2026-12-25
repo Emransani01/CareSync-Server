@@ -29,6 +29,8 @@ export const COLLECTION_NAMES = {
   aiConversations: "ai_conversations",
   auditLogs: "audit_logs",
   idempotencyRecords: "idempotency_records",
+  doctorDirectoryImports: "doctor_directory_imports",
+  doctorDirectoryCandidates: "doctor_directory_candidates",
 } as const;
 
 export type CollectionName =

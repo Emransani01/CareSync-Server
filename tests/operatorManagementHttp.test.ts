@@ -58,6 +58,7 @@ async function startTestApp(): Promise<TestContext> {
     repository: authRepository,
     config,
     now: () => NOW,
+    operatorDirectoryNameInvalidator: operatorRepository,
   });
 
   const app = createApp({
@@ -259,6 +260,7 @@ describe("Phase 5 authentication and role boundaries", () => {
       ["GET", `${PROFILE_PATH}/public-profile`],
       ["PUT", `${PROFILE_PATH}/clinics/${new Types.ObjectId().toHexString()}`],
       ["GET", ADMIN_PATH],
+      ["GET", "/api/admin/operators"],
     ] as const) {
       const result = await request(baseUrl, method, path, {
         ...(method === "PATCH" ? { body: { bio: "x" } } : {}),
@@ -292,6 +294,7 @@ describe("Phase 5 authentication and role boundaries", () => {
 
     for (const [method, path, body] of [
       ["GET", ADMIN_PATH, undefined],
+      ["GET", "/api/admin/operators", undefined],
       ["GET", `${ADMIN_PATH}/${operator.id}`, undefined],
       [
         "PATCH",
@@ -318,6 +321,14 @@ describe("Phase 5 authentication and role boundaries", () => {
       });
       expectError(result, 403, "AUTH_FORBIDDEN");
     }
+
+    const aliasAdmin = await request(
+      context.baseUrl,
+      "GET",
+      "/api/admin/operators",
+      { token: admin.token },
+    );
+    expect(aliasAdmin.status).toBe(200);
   });
 
   it("does not let operators approve, reject, suspend, or reactivate themselves", async () => {
@@ -1694,6 +1705,85 @@ describe("Phase 5 doctor directory provenance and approval", () => {
     );
   });
 
+  it("invalidates an approved real-directory listing when the account name changes through /auth/me", async () => {
+    const context = await startTestApp();
+    const admin = await seedUser(context, "admin");
+    const operator = await seedOperator(context, { verificationStatus: "verified" });
+    const profile = context.operatorRepository.profileFor(operator.id);
+    if (!profile) {
+      throw new Error("Expected seeded operator profile.");
+    }
+    const approvalExpiresAt = new Date("2099-01-01T00:00:00.000Z");
+    profile.directoryRecordType = "real";
+    profile.directoryReviewStatus = "approved";
+    profile.directoryReviewedAt = NOW;
+    profile.directoryReviewedBy = admin.id;
+    profile.directoryApprovalExpiresAt = approvalExpiresAt;
+    profile.directoryReviewReason = "Initial directory approval.";
+    profile.directoryReviewHistory = [
+      {
+        decision: "approved",
+        decidedAt: NOW,
+        decidedBy: admin.id,
+        reason: "Initial directory approval.",
+      },
+    ];
+    profile.bmdcRegistrationNumber = "A-12345";
+    profile.bmdcConfirmationStatus = "officially_confirmed";
+    profile.bmdcConfirmedAt = NOW;
+    profile.bmdcReviewHistory = [];
+    context.operatorRepository.profiles[
+      context.operatorRepository.profiles.findIndex((entry) => entry.userId === operator.id)
+    ] = profile;
+
+    const visibleBefore = await request(
+      context.baseUrl,
+      "GET",
+      `${PROFILE_PATH}/public-profile`,
+      { token: operator.token },
+    );
+    expect(visibleBefore.status).toBe(200);
+
+    const renamed = await request(context.baseUrl, "PATCH", "/api/v1/auth/me", {
+      token: operator.token,
+      body: { name: "Dr Synthetic Renamed" },
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body).toMatchObject({
+      success: true,
+      data: { user: { id: operator.id, name: "Dr Synthetic Renamed" } },
+    });
+
+    const afterRename = context.operatorRepository.profileFor(operator.id);
+    expect(afterRename).toMatchObject({
+      directoryRecordType: "real",
+      directoryReviewStatus: "pending",
+      bmdcRegistrationNumber: "A-12345",
+      bmdcConfirmationStatus: "officially_confirmed",
+      bmdcConfirmedAt: NOW,
+    });
+    expect(afterRename?.directoryReviewedAt).toBeUndefined();
+    expect(afterRename?.directoryReviewedBy).toBeUndefined();
+    expect(afterRename?.directoryApprovalExpiresAt).toBeUndefined();
+    expect(afterRename?.directoryReviewReason).toBeUndefined();
+    expect(afterRename?.directoryReviewHistory).toEqual([
+      {
+        decision: "approved",
+        decidedAt: NOW,
+        decidedBy: admin.id,
+        reason: "Initial directory approval.",
+      },
+    ]);
+
+    expectError(
+      await request(context.baseUrl, "GET", `${PROFILE_PATH}/public-profile`, {
+        token: operator.token,
+      }),
+      403,
+      "DOCTOR_DIRECTORY_APPROVAL_REQUIRED",
+    );
+  });
+
   it("invalidates an approved real-directory decision when public profile claims change", async () => {
     const context = await startTestApp();
     const admin = await seedUser(context, "admin");
@@ -1726,6 +1816,78 @@ describe("Phase 5 doctor directory provenance and approval", () => {
       403,
       "DOCTOR_DIRECTORY_APPROVAL_REQUIRED",
     );
+  });
+
+  it("retains an approved real-directory listing after a no-op professional profile update", async () => {
+    const context = await startTestApp();
+    const admin = await seedUser(context, "admin");
+    const operator = await seedOperator(context, { verificationStatus: "verified" });
+    const specialtyDepartmentId = context.operatorRepository.addDepartment({
+      name: "Neurology",
+      slug: "neurology",
+    });
+    const profile = context.operatorRepository.profileFor(operator.id);
+    if (!profile) {
+      throw new Error("Expected seeded operator profile.");
+    }
+    const approvalExpiresAt = new Date("2099-01-01T00:00:00.000Z");
+    const history = [
+      {
+        decision: "approved" as const,
+        decidedAt: NOW,
+        decidedBy: admin.id,
+        reason: "Initial directory approval.",
+      },
+    ];
+    profile.bio = "Experienced cardiologist.";
+    profile.professionalTitle = "Consultant";
+    profile.qualifications = ["MBBS", "FCPS"];
+    profile.experienceYears = 12;
+    profile.specialtyDepartmentIds = [specialtyDepartmentId];
+    profile.directoryRecordType = "real";
+    profile.directoryReviewStatus = "approved";
+    profile.directoryReviewedAt = NOW;
+    profile.directoryReviewedBy = admin.id;
+    profile.directoryApprovalExpiresAt = approvalExpiresAt;
+    profile.directoryReviewReason = "Initial directory approval.";
+    profile.directoryReviewHistory = history;
+    context.operatorRepository.profiles[
+      context.operatorRepository.profiles.findIndex((entry) => entry.userId === operator.id)
+    ] = profile;
+
+    const unchanged = await request(context.baseUrl, "PATCH", PROFILE_PATH, {
+      token: operator.token,
+      body: {
+        name: "Synthetic operator",
+        phone: "+8801700000000",
+        bio: "Experienced cardiologist.",
+        professionalTitle: "Consultant",
+        qualifications: ["FCPS", "MBBS"],
+        experienceYears: 12,
+        departmentId: operator.departmentId,
+        specialtyDepartmentIds: [specialtyDepartmentId],
+      },
+    });
+    expect(unchanged.status).toBe(200);
+
+    const after = context.operatorRepository.profileFor(operator.id);
+    expect(after).toMatchObject({
+      directoryRecordType: "real",
+      directoryReviewStatus: "approved",
+      directoryReviewedAt: NOW,
+      directoryReviewedBy: admin.id,
+      directoryApprovalExpiresAt: approvalExpiresAt,
+      directoryReviewReason: "Initial directory approval.",
+      directoryReviewHistory: history,
+    });
+
+    const visible = await request(
+      context.baseUrl,
+      "GET",
+      `${PROFILE_PATH}/public-profile`,
+      { token: operator.token },
+    );
+    expect(visible.status).toBe(200);
   });
 });
 

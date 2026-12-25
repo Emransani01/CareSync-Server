@@ -690,6 +690,14 @@ describe("scheduling HTTP endpoints", () => {
     });
     expect(listBody.pagination.totalItems).toBe(1);
 
+    const aliasList = await request(context.baseUrl, "GET", "/api/slots");
+    expect(aliasList.status).toBe(200);
+    expect(
+      dataOf<{ items: Array<{ id: string }> }>(aliasList).items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([slotId]);
+
     const filtered = await request(
       context.baseUrl,
       "GET",

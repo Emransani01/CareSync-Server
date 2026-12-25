@@ -109,6 +109,9 @@ export class InMemoryPaymentRepository implements PaymentRepository {
 
   async listPayments(query: PaymentListQuery): Promise<PaymentListResult> {
     const filtered = this.payments.filter((payment) => {
+      if (query.patientId !== undefined && payment.patientId !== query.patientId) {
+        return false;
+      }
       if (query.status !== undefined && payment.status !== query.status) {
         return false;
       }

@@ -311,6 +311,10 @@ export class InMemoryAppointmentRepository implements AppointmentRepository {
     const filtered = this.appointments.filter((record) => {
       if (query.patientId && record.patientId !== query.patientId) return false;
       if (query.operatorId && record.operatorId !== query.operatorId) return false;
+      if (query.clinicId && record.clinicId !== query.clinicId) return false;
+      if (query.departmentId && record.departmentId !== query.departmentId) {
+        return false;
+      }
       if (query.statuses && !query.statuses.includes(record.status)) return false;
       if (
         query.startsAtFrom &&

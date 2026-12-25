@@ -9,6 +9,8 @@ import type {
   AppendAIExchangeCommand,
   AppendAIExchangeResult,
   CreateAIConversationCommand,
+  DeleteAIConversationCommand,
+  DeleteAIConversationResult,
   ListAIConversationsQuery,
   PaginatedAIConversations,
 } from "../../src/ai/aiConversationRepository.js";
@@ -165,5 +167,24 @@ export class InMemoryAIConversationRepository
       createdAt: new Date(command.now),
     });
     return { status: "updated", conversation: cloneConversation(conversation) };
+  }
+
+  async deleteConversation(
+    command: DeleteAIConversationCommand,
+  ): Promise<DeleteAIConversationResult> {
+    const index = this.conversations.findIndex(
+      (entry) =>
+        entry.id === command.conversationId && entry.userId === command.userId,
+    );
+    if (index === -1) {
+      return { status: "not-found" };
+    }
+    this.conversations.splice(index, 1);
+    this.audits.push({
+      ...command.audit,
+      entityId: command.conversationId,
+      createdAt: new Date(command.now),
+    });
+    return { status: "deleted" };
   }
 }

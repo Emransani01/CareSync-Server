@@ -1,4 +1,5 @@
 import { buildAuditSummary, hashRequestPayload } from "../audit/auditRedaction.js";
+import type { AuditLogRepository } from "../audit/auditRepository.js";
 import {
   isOnlinePaymentMethod,
   type AppointmentStatus,
@@ -8,6 +9,8 @@ import {
   type NotificationSink,
 } from "../notifications/notificationSink.js";
 import type { AuditLogInput } from "../operators/operatorRepository.js";
+import type { PaymentRepository } from "../payments/paymentRepository.js";
+import { hasOutstandingCapturedBalance } from "../payments/paymentStates.js";
 import type { ScheduleLockService } from "../scheduling/scheduleLockService.js";
 import { buildPagination } from "../scheduling/schedulingDtos.js";
 import {
@@ -20,6 +23,7 @@ import { logger } from "../utils/logger.js";
 import { computeSkip } from "../utils/pagination.js";
 import { parseWithZod } from "../utils/validation.js";
 import {
+  adminAppointmentListQuerySchema,
   appointmentAttendanceSchema,
   appointmentCancelSchema,
   appointmentCreateSchema,
@@ -37,6 +41,7 @@ import {
   appointmentNotConfirmable,
   appointmentNotFound,
   appointmentNotReschedulable,
+  appointmentRefundRequired,
   slotInPast,
   slotNotFound,
   slotUnavailable,
@@ -60,6 +65,16 @@ import {
 export interface AppointmentServiceDependencies {
   repository: AppointmentRepository;
   lockService: Pick<ScheduleLockService, "acquireLease" | "releaseLease">;
+  /**
+   * Payment lookup used to prevent cancelling an appointment that still holds
+   * an unrefunded captured balance. Production always wires this dependency.
+   */
+  payments?: Pick<PaymentRepository, "findPaymentsByAppointmentId">;
+  /**
+   * Append-only audit sink for admin oversight reads. Production always wires
+   * this dependency; admin reads fail closed if the audit write fails.
+   */
+  audit?: Pick<AuditLogRepository, "append">;
   notifier?: NotificationSink;
   now?: () => Date;
 }
@@ -76,12 +91,18 @@ export class AppointmentService {
     ScheduleLockService,
     "acquireLease" | "releaseLease"
   >;
+  private readonly payments:
+    | Pick<PaymentRepository, "findPaymentsByAppointmentId">
+    | undefined;
+  private readonly audit: Pick<AuditLogRepository, "append"> | undefined;
   private readonly notifier: NotificationSink | undefined;
   private readonly now: () => Date;
 
   constructor(dependencies: AppointmentServiceDependencies) {
     this.repository = dependencies.repository;
     this.lockService = dependencies.lockService;
+    this.payments = dependencies.payments;
+    this.audit = dependencies.audit;
     this.notifier = dependencies.notifier;
     this.now = dependencies.now ?? (() => new Date());
   }
@@ -354,6 +375,87 @@ export class AppointmentService {
     };
   }
 
+  /**
+   * Admin-only platform-wide appointment oversight list. The audit record is
+   * metadata-only (filters and counts) and never includes patient-entered text.
+   */
+  async listAdminAppointments(
+    adminId: string,
+    rawQuery: unknown,
+  ): Promise<PaginatedAppointmentsDto> {
+    const query = parseWithZod(adminAppointmentListQuerySchema, rawQuery ?? {});
+    const range = this.resolveRange(query);
+    const skip = computeSkip(query.page, query.limit);
+    const result = await this.repository.listAppointments({
+      ...(query.patientId ? { patientId: query.patientId } : {}),
+      ...(query.operatorId ? { operatorId: query.operatorId } : {}),
+      ...(query.clinicId ? { clinicId: query.clinicId } : {}),
+      ...(query.departmentId ? { departmentId: query.departmentId } : {}),
+      ...(query.status ? { statuses: [query.status] } : {}),
+      ...range,
+      skip,
+      limit: query.limit,
+      sortDirection: query.sort,
+    });
+    if (this.audit) {
+      await this.audit.append({
+        actorType: "user",
+        actorId: adminId,
+        actorRole: "admin",
+        action: "admin.appointments_listed",
+        entityType: "User",
+        entityId: adminId,
+        redactedSummary: buildAuditSummary("Admin viewed appointment list", {
+          ...(query.status ? { status: query.status } : {}),
+          ...(query.patientId ? { patientId: query.patientId } : {}),
+          ...(query.operatorId ? { operatorId: query.operatorId } : {}),
+          ...(query.clinicId ? { clinicId: query.clinicId } : {}),
+          ...(query.departmentId ? { departmentId: query.departmentId } : {}),
+          ...(query.date ? { date: query.date } : {}),
+          ...(query.from ? { from: query.from.toISOString() } : {}),
+          ...(query.to ? { to: query.to.toISOString() } : {}),
+          page: query.page,
+          limit: query.limit,
+          totalItems: result.totalItems,
+        }),
+      });
+    }
+    return {
+      items: result.items.map(toAppointmentDto),
+      pagination: buildPagination(query.page, query.limit, result.totalItems),
+    };
+  }
+
+  /**
+   * Admin-only appointment detail lookup across all patients and operators.
+   * Access is recorded as a metadata-only audit event before data is returned.
+   */
+  async getAdminAppointment(
+    adminId: string,
+    rawAppointmentId: unknown,
+  ): Promise<AppointmentDto> {
+    const id = parseWithZod(objectIdSchema, rawAppointmentId);
+    const record = await this.repository.findAppointmentById(id);
+    if (!record) {
+      throw appointmentNotFound();
+    }
+    if (this.audit) {
+      await this.audit.append({
+        actorType: "user",
+        actorId: adminId,
+        actorRole: "admin",
+        action: "admin.appointment_viewed",
+        entityType: "Appointment",
+        entityId: record.id,
+        redactedSummary: buildAuditSummary("Admin viewed appointment details", {
+          appointmentId: record.id,
+          status: record.status,
+        }),
+      });
+    }
+    return toAppointmentDto(record);
+  }
+
   async getOperatorQueue(
     operatorId: string,
     rawQuery: unknown,
@@ -408,6 +510,18 @@ export class AppointmentService {
     this.assertOwnership(existing, actorId, role);
 
     return this.withOperatorLocks([existing.operatorId], async () => {
+      // Cancellation must never strand captured money. Block while any settled
+      // payment still has an unrefunded balance; refunds remain explicit,
+      // administrator-driven ledger operations (no automatic provider calls).
+      if (
+        this.payments &&
+        (existing.status === "pending" || existing.status === "confirmed")
+      ) {
+        const payments = await this.payments.findPaymentsByAppointmentId(id);
+        if (payments.some(hasOutstandingCapturedBalance)) {
+          throw appointmentRefundRequired();
+        }
+      }
       const now = this.now();
       const audit: AuditLogInput = {
         actorType: "user",

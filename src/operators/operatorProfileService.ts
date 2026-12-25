@@ -47,6 +47,20 @@ export interface OperatorProfileServiceDependencies {
   now?: () => Date;
 }
 
+function sameStringMultiset(
+  left: readonly string[],
+  right: readonly string[],
+): boolean {
+  if (left.length !== right.length) {
+    return false;
+  }
+  const normalizedLeft = [...left].sort();
+  const normalizedRight = [...right].sort();
+  return normalizedLeft.every(
+    (value, index) => value === normalizedRight[index],
+  );
+}
+
 export class OperatorProfileService {
   private readonly repository: OperatorRepository;
   private readonly now: () => Date;
@@ -108,7 +122,10 @@ export class OperatorProfileService {
       rawInput,
     );
 
-    const currentProfile = await this.repository.findProfileByUserId(userId);
+    const [currentProfile, currentAccount] = await Promise.all([
+      this.repository.findProfileByUserId(userId),
+      this.repository.findAccountById(userId),
+    ]);
     if (!currentProfile) {
       throw operatorProfileNotFound();
     }
@@ -153,36 +170,70 @@ export class OperatorProfileService {
       }
     }
 
+    // Only real, normalized value changes belong in the patch. This keeps
+    // no-op submissions (the dashboard form resends every field) from
+    // invalidating an approved directory listing.
     const update: OperatorProfileUpdate = { set: {}, unset: [] };
     if (input.bio === null) {
-      update.unset.push("bio");
-    } else if (input.bio !== undefined) {
+      if (currentProfile.bio !== undefined) {
+        update.unset.push("bio");
+      }
+    } else if (input.bio !== undefined && input.bio !== currentProfile.bio) {
       update.set.bio = input.bio;
     }
     if (input.experienceYears === null) {
-      update.unset.push("experienceYears");
-    } else if (input.experienceYears !== undefined) {
+      if (currentProfile.experienceYears !== undefined) {
+        update.unset.push("experienceYears");
+      }
+    } else if (
+      input.experienceYears !== undefined &&
+      input.experienceYears !== currentProfile.experienceYears
+    ) {
       update.set.experienceYears = input.experienceYears;
     }
-    if (input.qualifications !== undefined) {
+    if (
+      input.qualifications !== undefined &&
+      !sameStringMultiset(
+        input.qualifications,
+        currentProfile.qualifications,
+      )
+    ) {
       update.set.qualifications = input.qualifications;
     }
-    if (input.departmentId !== undefined) {
+    if (
+      input.departmentId !== undefined &&
+      primaryDepartmentId !== currentProfile.departmentId.toLowerCase()
+    ) {
       update.set.departmentId = primaryDepartmentId;
     }
     if (input.professionalTitle === null) {
-      update.unset.push("professionalTitle");
-    } else if (input.professionalTitle !== undefined) {
+      if (currentProfile.professionalTitle !== undefined) {
+        update.unset.push("professionalTitle");
+      }
+    } else if (
+      input.professionalTitle !== undefined &&
+      input.professionalTitle !== currentProfile.professionalTitle
+    ) {
       update.set.professionalTitle = input.professionalTitle;
     }
-    if (input.specialtyDepartmentIds !== undefined) {
+    if (
+      input.specialtyDepartmentIds !== undefined &&
+      !sameStringMultiset(
+        specialtyDepartmentIds,
+        currentProfile.specialtyDepartmentIds.map((id) => id.toLowerCase()),
+      )
+    ) {
       update.set.specialtyDepartmentIds = specialtyDepartmentIds;
     }
 
     // Personal/account fields live on the User document. They are sent as an
     // explicit allowlisted patch; role, status, and email are never included.
     const account: OperatorAccountUpdate = { set: {}, unset: [] };
-    if (input.name !== undefined) {
+    if (
+      input.name !== undefined &&
+      (currentAccount === null ||
+        currentAccount.name.trim() !== input.name)
+    ) {
       account.set.name = input.name;
     }
     if (input.phone === null) {

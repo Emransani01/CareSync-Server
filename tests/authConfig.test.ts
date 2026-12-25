@@ -214,4 +214,32 @@ describe("authentication environment configuration", () => {
       );
     }
   });
+
+  it("treats blank optional values as unset, including for deployment dashboards", () => {
+    const development = loadAuthConfig(
+      baseEnv({
+        AUTH_COOKIE_DOMAIN: "   ",
+        CORS_ORIGINS: "",
+        GOOGLE_OAUTH_CLIENT_ID: " ",
+        GOOGLE_OAUTH_CLIENT_SECRET: "",
+        GOOGLE_OAUTH_REDIRECT_URI: "",
+      }),
+    );
+    expect(development.cookieDomain).toBeUndefined();
+    expect(development.corsOrigins).toEqual([
+      "http://localhost:3000",
+      "http://localhost:5173",
+    ]);
+    expect(development.googleClientId).toBeUndefined();
+    expect(development.googleClientSecret).toBeUndefined();
+    expect(development.googleRedirectUri).toBeUndefined();
+
+    expect(() =>
+      loadAuthConfig(
+        baseEnv({ NODE_ENV: "production", CORS_ORIGINS: "   " }),
+      ),
+    ).toThrowError(
+      expect.objectContaining({ code: "AUTH_INVALID_CONFIGURATION" }),
+    );
+  });
 });

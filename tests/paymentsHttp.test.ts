@@ -342,6 +342,186 @@ describe("payment HTTP endpoints", () => {
       404,
       "RESOURCE_NOT_FOUND",
     );
+    expectError(
+      await request(context.baseUrl, "GET", "/api/v1/payments/me"),
+      401,
+      "AUTH_REQUIRED",
+    );
+    expectError(
+      await request(context.baseUrl, "GET", "/api/v1/payments/me", {
+        token: operator.token,
+      }),
+      403,
+      "AUTH_FORBIDDEN",
+    );
+    expectError(
+      await request(context.baseUrl, "GET", "/api/v1/payments/me", {
+        token: admin.token,
+      }),
+      403,
+      "AUTH_FORBIDDEN",
+    );
+  });
+
+  it("paginates only the authenticated patient's payment history", async () => {
+    const context = await startTestApp();
+    const patient = await seedUser(context, "patient");
+    const otherPatient = await seedUser(context, "patient");
+    const operator = await seedOperator(context);
+    const base = new Date("2026-09-10T08:00:00.000Z");
+
+    const addPayment = (
+      patientId: string,
+      hoursAgo: number,
+      status: "paid" | "refunded",
+    ): string => {
+      const id = new Types.ObjectId().toHexString();
+      const createdAt = new Date(base.getTime() - hoursAgo * 3_600_000);
+      context.paymentRepository.payments.push({
+        id,
+        appointmentId: new Types.ObjectId().toHexString(),
+        patientId,
+        operatorId: operator.id,
+        amountPoisha: 150_000,
+        currency: "BDT",
+        method: "stripe",
+        status,
+        tranId: `PATIENT-ME-${id}`,
+        paidAt: createdAt,
+        refundedAmountPoisha: status === "refunded" ? 150_000 : 0,
+        ...(status === "refunded" ? { refundedAt: createdAt } : {}),
+        createdAt,
+        updatedAt: createdAt,
+      });
+      return id;
+    };
+
+    const newestId = addPayment(patient.id, 1, "paid");
+    const middleId = addPayment(patient.id, 2, "refunded");
+    const oldestId = addPayment(patient.id, 3, "paid");
+    const otherPatientPaymentId = addPayment(otherPatient.id, 0, "paid");
+
+    const firstPage = await request(
+      context.baseUrl,
+      "GET",
+      "/api/v1/payments/me?page=1&limit=2",
+      { token: patient.token },
+    );
+    expect(firstPage.status).toBe(200);
+    const pageOne = dataOf<{
+      items: Array<{
+        id: string;
+        patientId: string;
+        status: string;
+        appointmentId: string;
+      }>;
+      pagination: {
+        page: number;
+        limit: number;
+        totalItems: number;
+        totalPages: number;
+        hasNextPage: boolean;
+        hasPreviousPage: boolean;
+      };
+    }>(firstPage);
+    expect(pageOne.items.map((item) => item.id)).toEqual([
+      newestId,
+      middleId,
+    ]);
+    expect(pageOne.items.every((item) => item.patientId === patient.id)).toBe(
+      true,
+    );
+    expect(pageOne.pagination).toEqual({
+      page: 1,
+      limit: 2,
+      totalItems: 3,
+      totalPages: 2,
+      hasNextPage: true,
+      hasPreviousPage: false,
+    });
+
+    const secondPage = await request(
+      context.baseUrl,
+      "GET",
+      "/api/v1/payments/me?page=2&limit=2",
+      { token: patient.token },
+    );
+    expect(secondPage.status).toBe(200);
+    const pageTwo = dataOf<{
+      items: Array<{ id: string; patientId: string }>;
+      pagination: {
+        page: number;
+        totalItems: number;
+        totalPages: number;
+        hasNextPage: boolean;
+        hasPreviousPage: boolean;
+      };
+    }>(secondPage);
+    expect(pageTwo.items.map((item) => item.id)).toEqual([oldestId]);
+    expect(pageTwo.items[0]?.patientId).toBe(patient.id);
+    expect(pageTwo.pagination).toMatchObject({
+      page: 2,
+      totalItems: 3,
+      totalPages: 2,
+      hasNextPage: false,
+      hasPreviousPage: true,
+    });
+
+    const otherPage = await request(
+      context.baseUrl,
+      "GET",
+      "/api/v1/payments/me",
+      { token: otherPatient.token },
+    );
+    expect(otherPage.status).toBe(200);
+    const otherResult = dataOf<{
+      items: Array<{ id: string; patientId: string }>;
+      pagination: {
+        page: number;
+        limit: number;
+        totalItems: number;
+        totalPages: number;
+      };
+    }>(otherPage);
+    expect(otherResult.items.map((item) => item.id)).toEqual([
+      otherPatientPaymentId,
+    ]);
+    expect(otherResult.items[0]?.patientId).toBe(otherPatient.id);
+    expect(otherResult.pagination).toEqual({
+      page: 1,
+      limit: 10,
+      totalItems: 1,
+      totalPages: 1,
+      hasNextPage: false,
+      hasPreviousPage: false,
+    });
+
+    const patientPages = JSON.stringify([pageOne, pageTwo]);
+    expect(patientPages).not.toContain(otherPatientPaymentId);
+  });
+
+  it("rejects patient payment-history queries that try to override identity or bounds", async () => {
+    const context = await startTestApp();
+    const patient = await seedUser(context, "patient");
+    const otherPatient = await seedUser(context, "patient");
+
+    for (const query of [
+      `patientId=${otherPatient.id}`,
+      "page=0",
+      "limit=101",
+      "unexpected=true",
+    ]) {
+      expectError(
+        await request(
+          context.baseUrl,
+          "GET",
+          `/api/v1/payments/me?${query}`,
+          { token: patient.token },
+        ),
+        400,
+        "VALIDATION_ERROR",
+      );
+    }
   });
 
   it("initiates Stripe Checkout, verifies via signed webhook, hides ownership, and is idempotent", async () => {

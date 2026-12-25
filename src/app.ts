@@ -22,6 +22,7 @@ import { createMongooseMedicalDocumentRepository } from "./documents/mongooseMed
 import type { PrivateStorageProvider } from "./documents/privateStorageProvider.js";
 import { createAIConversationsRouter } from "./routes/ai.routes.js";
 import { createAdminAccountsRouter } from "./routes/adminAccounts.routes.js";
+import { createAdminAppointmentsRouter } from "./routes/adminAppointments.routes.js";
 import { createAdminClinicsRouter } from "./routes/adminClinics.routes.js";
 import { createAdminAuditLogsRouter } from "./routes/adminAudit.routes.js";
 import { createMedicalDocumentsRouter } from "./routes/medicalDocuments.routes.js";
@@ -103,6 +104,7 @@ import {
   createAuthRateLimiter,
   type AppRateLimitOptions,
   type AuthRateLimitOptions,
+  type RateLimitStoreFactory,
 } from "./middleware/rateLimit.js";
 import {
   createCorsMiddleware,
@@ -110,6 +112,8 @@ import {
 } from "./middleware/security.js";
 import { createAdminDepartmentsRouter } from "./routes/adminDepartments.routes.js";
 import { createAdminOperatorsRouter } from "./routes/adminOperators.routes.js";
+import { createAdminDoctorDirectoryImportRouter } from "./routes/adminDoctorDirectoryImport.routes.js";
+import { DoctorDirectoryImportService } from "./doctorDirectoryImport/doctorDirectoryImport.js";
 import { createAdminRefundsRouter } from "./routes/adminRefunds.routes.js";
 import {
   createAdminReviewsRouter,
@@ -167,6 +171,8 @@ export interface CreateAppOptions {
   googleOAuthProvider?: GoogleOAuthProvider;
   authRateLimit?: AuthRateLimitOptions;
   rateLimits?: AppRateLimitOptions;
+  /** Optional shared-store adapter applied to all rate limiters. */
+  rateLimitStoreFactory?: RateLimitStoreFactory;
   trustProxyHops?: number;
   discoveryRepository?: DiscoveryRepository;
   discoveryService?: DiscoveryService;
@@ -236,8 +242,23 @@ export function createApp(options: CreateAppOptions = {}): Express {
     return resolvedStripeConfig;
   };
   const repository = options.repository ?? createMongooseAuthRepository();
+  const operatorRepository =
+    options.operatorRepository ?? createMongooseOperatorRepository();
+  // Wire the directory-name guard for production (both repositories default)
+  // and for tests supplying a matching operator repository. A custom auth
+  // repository without an operator repository must not reach the default
+  // Mongoose repository just because a patient renames their account.
+  const shouldWireOperatorDirectoryInvalidator =
+    options.operatorRepository !== undefined || options.repository === undefined;
   const authService =
-    options.authService ?? new AuthService({ repository, config });
+    options.authService ??
+    new AuthService({
+      repository,
+      config,
+      ...(shouldWireOperatorDirectoryInvalidator
+        ? { operatorDirectoryNameInvalidator: operatorRepository }
+        : {}),
+    });
   let resolvedAIConfig: AIConfig | undefined;
   const getAIConfig = (): AIConfig => {
     if (!resolvedAIConfig) {
@@ -270,33 +291,48 @@ export function createApp(options: CreateAppOptions = {}): Express {
       repository,
       config,
     });
-  const rateLimiter = createAuthRateLimiter(options.authRateLimit);
+  const defaultStoreFactory =
+    options.rateLimitStoreFactory ?? options.rateLimits?.storeFactory;
+  const rateLimiter = createAuthRateLimiter({
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
+    ...options.authRateLimit,
+  });
   const apiLimiter = createApiRateLimiter({
     limit: 600,
+    bucket: "api",
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
     ...options.rateLimits?.api,
   });
   const writeLimiter = createApiRateLimiter({
     limit: 120,
     code: "WRITE_RATE_LIMITED",
     message: "Too many changes. Please wait before trying again.",
+    bucket: "write",
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
     ...options.rateLimits?.write,
   });
   const paymentLimiter = createApiRateLimiter({
     limit: 90,
     code: "PAYMENT_RATE_LIMITED",
     message: "Too many payment requests. Please wait before trying again.",
+    bucket: "payment",
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
     ...options.rateLimits?.payment,
   });
   const refundLimiter = createApiRateLimiter({
     limit: 60,
     code: "REFUND_RATE_LIMITED",
     message: "Too many refund requests. Please wait before trying again.",
+    bucket: "refund",
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
     ...options.rateLimits?.refund,
   });
   const uploadLimiter = createApiRateLimiter({
     limit: 40,
     code: "UPLOAD_RATE_LIMITED",
     message: "Too many uploads. Please wait before trying again.",
+    bucket: "upload",
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
     ...options.rateLimits?.upload,
   });
   const verificationUploadLimiter = createApiRateLimiter({
@@ -304,17 +340,23 @@ export function createApp(options: CreateAppOptions = {}): Express {
     code: "UPLOAD_RATE_LIMITED",
     message:
       "Too many verification document uploads. Please wait before trying again.",
+    bucket: "verification-upload",
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
   });
   const supportLimiter = createApiRateLimiter({
     limit: 60,
     code: "SUPPORT_RATE_LIMITED",
     message: "Too many support requests. Please wait before trying again.",
+    bucket: "support",
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
     ...options.rateLimits?.support,
   });
   const reviewLimiter = createApiRateLimiter({
     limit: 90,
     code: "REVIEW_RATE_LIMITED",
     message: "Too many review requests. Please wait before trying again.",
+    bucket: "review",
+    ...(defaultStoreFactory ? { storeFactory: defaultStoreFactory } : {}),
     ...options.rateLimits?.review,
   });
   const discoveryService =
@@ -323,8 +365,6 @@ export function createApp(options: CreateAppOptions = {}): Express {
       repository:
         options.discoveryRepository ?? createMongooseDiscoveryRepository(),
     });
-  const operatorRepository =
-    options.operatorRepository ?? createMongooseOperatorRepository();
   const operatorProfileService =
     options.operatorProfileService ??
     new OperatorProfileService({ repository: operatorRepository });
@@ -340,6 +380,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
       repository: operatorRepository,
       verificationDocuments: verificationDocumentRepository,
     });
+  const doctorDirectoryImportService = new DoctorDirectoryImportService();
   const notificationRepository =
     options.notificationRepository ?? createMongooseNotificationRepository();
   const notificationService =
@@ -356,6 +397,10 @@ export function createApp(options: CreateAppOptions = {}): Express {
       repository: schedulingRepository,
       lockService: scheduleLockService,
     });
+  const paymentRepository =
+    options.paymentRepository ?? createMongoosePaymentRepository();
+  const auditLogRepository =
+    options.auditLogRepository ?? createMongooseAuditLogRepository();
   const appointmentRepository =
     options.appointmentRepository ?? createMongooseAppointmentRepository();
   const appointmentService =
@@ -363,6 +408,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
     new AppointmentService({
       repository: appointmentRepository,
       lockService: scheduleLockService,
+      payments: paymentRepository,
+      audit: auditLogRepository,
       notifier: notificationService,
     });
   const clinicalRecordRepository =
@@ -394,8 +441,6 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const paymentGateway =
     options.paymentGateway ??
     new StripePaymentGateway({ config: getStripeConfig() });
-  const paymentRepository =
-    options.paymentRepository ?? createMongoosePaymentRepository();
   const paymentRecoveryRepository =
     options.paymentRecoveryRepository ??
     createMongoosePaymentRecoveryRepository();
@@ -502,8 +547,6 @@ export function createApp(options: CreateAppOptions = {}): Express {
         ? { rateWindowMs: options.aiRateWindowMs }
         : {}),
     });
-  const auditLogRepository =
-    options.auditLogRepository ?? createMongooseAuditLogRepository();
   const auditLogService =
     options.auditLogService ?? new AuditLogService({ repository: auditLogRepository });
   const accountAdminRepository =
@@ -549,6 +592,28 @@ export function createApp(options: CreateAppOptions = {}): Express {
   );
   app.use(express.json({ limit: "1mb" }));
   app.use(cookieParser());
+
+  // Compatibility aliases for the Assignment's literal unversioned challenge
+  // routes (`/api/appointments`, `/api/slots`, `/api/admin/*`). Rewriting
+  // before the v1 limiters and routes gives each alias the exact same auth,
+  // validation, rate limits, and handlers as its canonical `/api/v1` path.
+  app.use((request, _response, next) => {
+    const suffixIndex = request.url.search(/[?#]/);
+    const pathname =
+      suffixIndex === -1 ? request.url : request.url.slice(0, suffixIndex);
+    const suffix = suffixIndex === -1 ? "" : request.url.slice(suffixIndex);
+    const isCompatibilityAlias = [
+      "/api/appointments",
+      "/api/slots",
+      "/api/admin",
+    ].some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+    );
+    if (isCompatibilityAlias) {
+      request.url = `/api/v1${pathname.slice("/api".length)}${suffix}`;
+    }
+    next();
+  });
 
   app.use("/api/v1/health", healthRouter);
   // Health is exempt. Everything else gets a broad API limit, an additional
@@ -769,6 +834,14 @@ export function createApp(options: CreateAppOptions = {}): Express {
     }),
   );
   app.use(
+    "/api/v1/admin/doctor-directory-imports",
+    createAdminDoctorDirectoryImportRouter({
+      authService,
+      config,
+      service: doctorDirectoryImportService,
+    }),
+  );
+  app.use(
     "/api/v1/admin/clinics",
     createAdminClinicsRouter({
       authService,
@@ -857,6 +930,14 @@ export function createApp(options: CreateAppOptions = {}): Express {
       authService,
       config,
       paymentService,
+    }),
+  );
+  app.use(
+    "/api/v1/admin/appointments",
+    createAdminAppointmentsRouter({
+      authService,
+      config,
+      appointmentService,
     }),
   );
   app.use(

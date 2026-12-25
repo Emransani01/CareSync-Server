@@ -140,6 +140,9 @@ export interface OperatorClinicRecord {
   name: string;
   slug: string;
   city: string;
+  upazila?: string;
+  division?: string;
+  district?: string;
   address: string;
   verificationStatus: VerificationStatus;
 }
@@ -353,6 +356,12 @@ export interface OperatorRepository {
     userId: string,
     update: OperatorProfileUpdate,
   ): Promise<OperatorProfileRecord | null>;
+  /**
+   * Resets an existing real operator directory listing to pending when the
+   * account name changes through a non-operator profile endpoint. Review
+   * history is preserved; demo profiles and non-operators are no-ops.
+   */
+  invalidateDirectoryReviewForNameChange(userId: string): Promise<void>;
   addProfileProvenance(
     command: AddProfileProvenanceCommand,
   ): Promise<OperatorProfileRecord | "limit-reached" | null>;

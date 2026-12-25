@@ -203,4 +203,28 @@ describe("loadStripeConfig", () => {
     expect(config.checkoutSuccessUrl).toBe("http://localhost:3000/success");
     expect(config.checkoutCancelUrl).toBe(DEFAULT_STRIPE_CANCEL_URL);
   });
+
+  it("treats blank optional values as unset so deployment templates can leave them empty", () => {
+    const development = loadStripeConfig({
+      NODE_ENV: "development",
+      STRIPE_SECRET_KEY: "sk_test_unit_secret",
+      STRIPE_WEBHOOK_SECRET: "whsec_unit_webhook",
+      STRIPE_PUBLISHABLE_KEY: "   ",
+      STRIPE_CHECKOUT_SUCCESS_URL: "",
+      STRIPE_CHECKOUT_CANCEL_URL: " ",
+    } as NodeJS.ProcessEnv);
+    expect(development.publishableKey).toBeUndefined();
+    expect(development.checkoutSuccessUrl).toBe(DEFAULT_STRIPE_SUCCESS_URL);
+    expect(development.checkoutCancelUrl).toBe(DEFAULT_STRIPE_CANCEL_URL);
+
+    expect(() =>
+      loadStripeConfig({
+        NODE_ENV: "production",
+        STRIPE_SECRET_KEY: "sk_test_unit_secret",
+        STRIPE_WEBHOOK_SECRET: "whsec_unit_webhook",
+        STRIPE_CHECKOUT_SUCCESS_URL: "   ",
+        STRIPE_CHECKOUT_CANCEL_URL: "",
+      } as NodeJS.ProcessEnv),
+    ).toThrow(/STRIPE_CHECKOUT_/);
+  });
 });

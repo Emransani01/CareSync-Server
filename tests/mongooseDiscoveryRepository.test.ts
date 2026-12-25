@@ -347,6 +347,9 @@ describe("mongoose discovery repository - operators", () => {
       name: 1,
       slug: 1,
       city: 1,
+      upazila: 1,
+      division: 1,
+      district: 1,
       address: 1,
     });
 
@@ -580,6 +583,7 @@ describe("mongoose discovery repository - clinics", () => {
       description: 1,
       address: 1,
       city: 1,
+      upazila: 1,
       division: 1,
       district: 1,
       location: 1,
@@ -636,6 +640,7 @@ describe("mongoose discovery repository - clinics", () => {
       description: 1,
       address: 1,
       city: 1,
+      upazila: 1,
       division: 1,
       district: 1,
       location: 1,

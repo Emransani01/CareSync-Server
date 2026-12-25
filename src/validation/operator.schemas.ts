@@ -18,7 +18,6 @@ import {
   BMDC_CONFIRMATION_STATUSES,
   PROFILE_PROVENANCE_FIELDS,
   PROFILE_PROVENANCE_SOURCE_TYPES,
-  PROFILE_PROVENANCE_REVIEW_STATUSES,
   VERIFICATION_STATUSES,
 } from "../models/shared/enums.js";
 import { objectIdSchema, personNameSchema } from "./auth.schemas.js";

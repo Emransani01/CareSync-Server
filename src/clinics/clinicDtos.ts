@@ -8,6 +8,7 @@ export interface AdminClinicDto {
   description?: string;
   address: string;
   city: string;
+  upazila?: string;
   division?: string;
   district?: string;
   location: { type: "Point"; coordinates: [number, number] };
@@ -37,6 +38,7 @@ export function toAdminClinicDto(record: ClinicRecord): AdminClinicDto {
       : {}),
     address: record.address,
     city: record.city,
+    ...(record.upazila !== undefined ? { upazila: record.upazila } : {}),
     ...(record.division !== undefined ? { division: record.division } : {}),
     ...(record.district !== undefined ? { district: record.district } : {}),
     location: {

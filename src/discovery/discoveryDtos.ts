@@ -42,6 +42,9 @@ export interface OperatorClinicListItemDto {
   slug: string;
   city: string;
   address: string;
+  upazila?: string;
+  division?: string;
+  district?: string;
 }
 
 export type OperatorClinicDetailDto = OperatorClinicListItemDto;
@@ -94,6 +97,7 @@ export interface PublicClinicListItemDto {
   description?: string;
   address: string;
   city: string;
+  upazila?: string;
   division?: string;
   district?: string;
   location: PublicClinicLocationDto;
@@ -183,6 +187,9 @@ export function toOperatorListItemDto(
       slug: clinic.slug,
       city: clinic.city,
       address: clinic.address,
+      ...(clinic.upazila !== undefined ? { upazila: clinic.upazila } : {}),
+      ...(clinic.division !== undefined ? { division: clinic.division } : {}),
+      ...(clinic.district !== undefined ? { district: clinic.district } : {}),
     })),
     availableFeeRange: record.availableFeeRange
       ? {
@@ -223,6 +230,7 @@ export function toClinicListItemDto(
       : {}),
     address: record.address,
     city: record.city,
+    ...(record.upazila !== undefined ? { upazila: record.upazila } : {}),
     ...(record.division !== undefined ? { division: record.division } : {}),
     ...(record.district !== undefined ? { district: record.district } : {}),
     location: toPublicClinicLocation(record.location),

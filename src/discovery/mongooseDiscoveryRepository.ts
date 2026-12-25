@@ -95,6 +95,7 @@ interface ClinicLeanRow {
   description?: string;
   address: string;
   city: string;
+  upazila?: string;
   division?: string;
   district?: string;
   location: {
@@ -176,13 +177,16 @@ async function loadVerifiedClinicAssociations(
     _id: { $in: ids },
     verificationStatus: "verified",
   })
-    .select({ name: 1, slug: 1, city: 1, address: 1 })
+    .select({ name: 1, slug: 1, city: 1, upazila: 1, division: 1, district: 1, address: 1 })
     .lean()
     .exec()) as unknown as Array<{
     _id: Types.ObjectId;
     name: string;
     slug: string;
     city: string;
+    upazila?: string;
+    division?: string;
+    district?: string;
     address: string;
   }>;
 
@@ -194,6 +198,9 @@ async function loadVerifiedClinicAssociations(
       slug: row.slug,
       city: row.city,
       address: row.address,
+      ...(row.upazila !== undefined ? { upazila: row.upazila } : {}),
+      ...(row.division !== undefined ? { division: row.division } : {}),
+      ...(row.district !== undefined ? { district: row.district } : {}),
     });
   }
   return map;
@@ -374,6 +381,7 @@ async function enrichClinicRows(
         : {}),
       address: row.address,
       city: row.city,
+      ...(row.upazila !== undefined ? { upazila: row.upazila } : {}),
       ...(row.division !== undefined ? { division: row.division } : {}),
       ...(row.district !== undefined ? { district: row.district } : {}),
       location: { longitude, latitude },
@@ -661,6 +669,7 @@ export function createMongooseDiscoveryRepository(
             description: 1,
             address: 1,
             city: 1,
+            upazila: 1,
             division: 1,
             district: 1,
             location: 1,
@@ -697,6 +706,7 @@ export function createMongooseDiscoveryRepository(
           description: 1,
           address: 1,
           city: 1,
+          upazila: 1,
           division: 1,
           district: 1,
           location: 1,
@@ -726,6 +736,7 @@ export function createMongooseDiscoveryRepository(
           description: 1,
           address: 1,
           city: 1,
+          upazila: 1,
           division: 1,
           district: 1,
           location: 1,

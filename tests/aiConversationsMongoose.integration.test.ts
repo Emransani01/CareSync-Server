@@ -249,4 +249,82 @@ describe("AI conversation Mongoose repository", () => {
     }
     expect(await AuditLog.countDocuments({ action: "ai.messages_exchanged" })).toBe(1);
   });
+
+  it("deletes owned conversations transactionally, blocks foreign deletes, and rolls back audit failures", async () => {
+    const userId = new Types.ObjectId().toString();
+    const otherUserId = new Types.ObjectId().toString();
+    const created = await conversations.createConversation(
+      createCommand(userId, { title: "Synthetic deletion title" }),
+    );
+    const appended = await conversations.appendExchange(
+      exchangeCommand(created.id, userId, {
+        content: "Synthetic deletion secret symptom",
+      }),
+    );
+    expect(appended.status).toBe("updated");
+
+    const deleteCommand = (
+      conversationId: string,
+      actorId: string,
+      overrides: { action?: string } = {},
+    ) => ({
+      conversationId,
+      userId: actorId,
+      now: new Date(NOW.getTime() + 2000),
+      audit: {
+        actorType: "user" as const,
+        actorId,
+        actorRole: "patient" as const,
+        action: overrides.action ?? "ai.conversation_deleted",
+        entityType: "AIConversation",
+        redactedSummary: "AI conversation deleted; deletedBy=patient",
+      },
+    });
+
+    expect(
+      await conversations.deleteConversation(deleteCommand(created.id, otherUserId)),
+    ).toEqual({ status: "not-found" });
+    expect(await AIConversation.countDocuments({ _id: created.id })).toBe(1);
+    expect(
+      await AuditLog.countDocuments({ action: "ai.conversation_deleted" }),
+    ).toBe(0);
+
+    // Audit failure rolls back the destructive delete.
+    await expect(
+      conversations.deleteConversation(
+        deleteCommand(created.id, userId, { action: "x".repeat(101) }),
+      ),
+    ).rejects.toThrow();
+    expect(await AIConversation.countDocuments({ _id: created.id })).toBe(1);
+    expect(
+      await AuditLog.countDocuments({ action: "ai.conversation_deleted" }),
+    ).toBe(0);
+
+    expect(
+      await conversations.deleteConversation(deleteCommand(created.id, userId)),
+    ).toEqual({ status: "deleted" });
+    expect(await AIConversation.countDocuments({ _id: created.id })).toBe(0);
+    expect(
+      await conversations.findConversationById(created.id),
+    ).toBeNull();
+    const deleteAudit = await AuditLog.findOne({
+      entityId: created.id,
+      action: "ai.conversation_deleted",
+    }).exec();
+    expect(deleteAudit).not.toBeNull();
+    expect(deleteAudit?.actorId?.toString()).toBe(userId);
+    expect(deleteAudit?.redactedSummary).not.toContain("secret symptom");
+    expect(deleteAudit?.redactedSummary).not.toContain("deletion title");
+
+    // Repeated or invalid ids do not append audit records.
+    expect(
+      await conversations.deleteConversation(deleteCommand(created.id, userId)),
+    ).toEqual({ status: "not-found" });
+    expect(
+      await conversations.deleteConversation(deleteCommand("not-an-object-id", userId)),
+    ).toEqual({ status: "not-found" });
+    expect(
+      await AuditLog.countDocuments({ action: "ai.conversation_deleted" }),
+    ).toBe(1);
+  });
 });

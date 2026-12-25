@@ -357,6 +357,9 @@ async function createClinic(input: {
   name: string;
   slug: string;
   city: string;
+  division?: string;
+  district?: string;
+  upazila?: string;
   departmentIds: Types.ObjectId[];
   id?: Types.ObjectId;
   description?: string;
@@ -382,6 +385,9 @@ async function createClinic(input: {
       : {}),
     address: input.address ?? "1 Synthetic Road",
     city: input.city,
+    ...(input.division !== undefined ? { division: input.division } : {}),
+    ...(input.district !== undefined ? { district: input.district } : {}),
+    ...(input.upazila !== undefined ? { upazila: input.upazila } : {}),
     location: {
       type: "Point",
       coordinates: [location.longitude, location.latitude],
@@ -571,7 +577,9 @@ describe("Mongoose discovery repository integration", () => {
           "bio",
           "qualifications",
           "experienceYears",
+          "directoryRecordType",
           "department",
+          "specialties",
           "clinics",
           "availableFeeRange",
         ].sort(),
@@ -583,12 +591,21 @@ describe("Mongoose discovery repository integration", () => {
         bio: "Preventive heart care",
         qualifications: ["MBBS", "FCPS Cardiology"],
         experienceYears: 10,
+        directoryRecordType: "demo",
         department: {
           id: cardiology.toHexString(),
           name: "Cardiology",
           slug: "cardiology",
           icon: "heart",
         },
+        specialties: [
+          {
+            id: cardiology.toHexString(),
+            name: "Cardiology",
+            slug: "cardiology",
+            icon: "heart",
+          },
+        ],
         clinics: [
           {
             id: clinic.toHexString(),
@@ -651,12 +668,17 @@ describe("Mongoose discovery repository integration", () => {
         name: "Dhaka Verified Clinic",
         slug: "dhaka-verified-clinic",
         city: "Dhaka",
+        division: "dhaka",
+        district: "gazipur",
+        upazila: "Gazipur Sadar",
         departmentIds: [cardiology, neurology],
       });
       const chattogramClinic = await createClinic({
         name: "Chattogram Verified Clinic",
         slug: "chattogram-verified-clinic",
         city: "Chattogram",
+        division: "chattogram",
+        district: "chattogram",
         departmentIds: [cardiology],
       });
       const pendingClinic = await createClinic({
@@ -731,6 +753,31 @@ describe("Mongoose discovery repository integration", () => {
         cardChattogram.toHexString(),
         neuroBoth.toHexString(),
       ]);
+
+      const byDivision = expectListSuccess<PublicOperatorListItemDto>(
+        await get("/api/v1/operators?division=dhaka"),
+      );
+      expect(idsOf(byDivision)).toEqual([
+        cardDhaka.toHexString(),
+        dermDhaka.toHexString(),
+        neuroBoth.toHexString(),
+      ]);
+      const byDistrictOnly = expectListSuccess<PublicOperatorListItemDto>(
+        await get("/api/v1/operators?district=gazipur"),
+      );
+      expect(idsOf(byDistrictOnly)).toEqual([
+        cardDhaka.toHexString(),
+        dermDhaka.toHexString(),
+        neuroBoth.toHexString(),
+      ]);
+      const byCombinedLocation = expectListSuccess<PublicOperatorListItemDto>(
+        await get("/api/v1/operators?division=chattogram&district=chattogram"),
+      );
+      expect(idsOf(byCombinedLocation)).toEqual([
+        cardChattogram.toHexString(),
+        neuroBoth.toHexString(),
+      ]);
+      expect(byCombinedLocation.data.items[0]?.clinics[0]?.division).toBe("chattogram");
 
       const combined = expectListSuccess<PublicOperatorListItemDto>(
         await get(

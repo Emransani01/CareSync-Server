@@ -476,6 +476,78 @@ describe("review, rating, and favorite HTTP endpoints", () => {
     ).toEqual([]);
   });
 
+  it("filters top-rated and featured operators by public visibility and additional specialties", async () => {
+    const context = await startTestApp();
+    const patient = await context.seedUser("patient");
+    const specialist = await context.seedUser("operator");
+    const hiddenSpecialist = await context.seedUser("operator");
+    const specialtyDepartmentId = context.discoveryRepository.addDepartment({
+      name: "Neurology",
+      slug: "neurology",
+    });
+
+    const specialistProfile = context.discoveryRepository.profiles.find(
+      (entry) => entry.userId === specialist.id,
+    );
+    const hiddenProfile = context.discoveryRepository.profiles.find(
+      (entry) => entry.userId === hiddenSpecialist.id,
+    );
+    if (!specialistProfile || !hiddenProfile) {
+      throw new Error("Expected seeded operator profiles.");
+    }
+    specialistProfile.specialtyDepartmentIds = [specialtyDepartmentId];
+    hiddenProfile.specialtyDepartmentIds = [specialtyDepartmentId];
+    hiddenProfile.directoryRecordType = "real";
+    hiddenProfile.directoryReviewStatus = "pending";
+
+    const addApprovedReview = (operatorId: string, rating: number) => {
+      const appointmentId = context.addCompletedAppointment(
+        patient.id,
+        operatorId,
+      );
+      context.reviewRepository.reviews.push({
+        id: new Types.ObjectId().toHexString(),
+        appointmentId,
+        patientId: patient.id,
+        operatorId,
+        clinicId: context.clinicId,
+        rating,
+        status: "approved",
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+    };
+    addApprovedReview(specialist.id, 4);
+    addApprovedReview(hiddenSpecialist.id, 5);
+
+    const top = await request(
+      context.baseUrl,
+      "GET",
+      `/api/v1/reviews/top-rated-operators?departmentId=${specialtyDepartmentId}&limit=1`,
+    );
+    expect(top.status).toBe(200);
+    const topData = dataOf<{
+      items: Array<{ operatorId: string }>;
+      pagination: { totalItems: number };
+    }>(top);
+    expect(topData.pagination.totalItems).toBe(1);
+    expect(topData.items.map((item) => item.operatorId)).toEqual([
+      specialist.id,
+    ]);
+
+    const featured = await request(
+      context.baseUrl,
+      "GET",
+      `/api/v1/reviews/featured-operators?departmentId=${specialtyDepartmentId}&limit=1`,
+    );
+    expect(featured.status).toBe(200);
+    expect(
+      dataOf<{ items: Array<{ operatorId: string; operator: { id: string } }> }>(
+        featured,
+      ).items.map((item) => [item.operatorId, item.operator.id]),
+    ).toEqual([[specialist.id, specialist.id]]);
+  });
+
   it("adds, lists, filters, and removes favorites only for public targets", async () => {
     const context = await startTestApp();
     const patient = await context.seedUser("patient");

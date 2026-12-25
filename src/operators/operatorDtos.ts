@@ -37,6 +37,9 @@ export interface OperatorOwnClinicDto {
   name: string;
   slug: string;
   city: string;
+  upazila?: string;
+  division?: string;
+  district?: string;
   address: string;
   /** Whether the clinic is verified and therefore publicly discoverable. */
   publiclyVisible: boolean;
@@ -250,6 +253,9 @@ export function toPublicClinicSummaries(
       name: clinic.name,
       slug: clinic.slug,
       city: clinic.city,
+      ...(clinic.upazila !== undefined ? { upazila: clinic.upazila } : {}),
+      ...(clinic.division !== undefined ? { division: clinic.division } : {}),
+      ...(clinic.district !== undefined ? { district: clinic.district } : {}),
       address: clinic.address,
     }))
     .sort(

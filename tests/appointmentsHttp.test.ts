@@ -243,6 +243,20 @@ describe("appointment HTTP endpoints", () => {
       "AUTH_REQUIRED",
     );
     expectError(
+      await request(context.baseUrl, "POST", "/api/appointments", {
+        body: { slotId: "690000000000000000000001", paymentMethod: "pay_at_clinic" },
+      }),
+      401,
+      "AUTH_REQUIRED",
+    );
+    expectError(
+      await request(context.baseUrl, "GET", "/api/appointments", {
+        token: operator.token,
+      }),
+      403,
+      "AUTH_FORBIDDEN",
+    );
+    expectError(
       await request(context.baseUrl, "GET", "/api/v1/appointments/queue", {
         token: operator.token,
       }),
@@ -397,6 +411,17 @@ describe("appointment HTTP endpoints", () => {
     expect(patientList.status).toBe(200);
     expect(
       dataOf<{ items: Array<{ id: string }> }>(patientList).items.map((item) => item.id),
+    ).toEqual([appointment.id]);
+
+    const aliasList = await request(
+      context.baseUrl,
+      "GET",
+      "/api/appointments?status=pending&date=2026-08-03",
+      { token: patient.token },
+    );
+    expect(aliasList.status).toBe(200);
+    expect(
+      dataOf<{ items: Array<{ id: string }> }>(aliasList).items.map((item) => item.id),
     ).toEqual([appointment.id]);
 
     const operatorList = await request(

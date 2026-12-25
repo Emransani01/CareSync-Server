@@ -77,6 +77,7 @@ describe("OperatorProfile model registration and conventions", () => {
       "directoryReviewStatus",
       "directoryReviewedAt",
       "directoryReviewedBy",
+      "directoryApprovalExpiresAt",
       "directoryReviewReason",
       "directoryReviewHistory",
       "profileProvenance",

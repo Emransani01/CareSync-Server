@@ -81,6 +81,15 @@ describe("discovery query schemas", () => {
     });
   });
 
+  it("validates canonical division/district identifiers and their relationship", () => {
+    expect(operatorListQuerySchema.parse({ division: "dhaka" }).division).toBe("dhaka");
+    expect(operatorListQuerySchema.parse({ district: "gazipur" }).district).toBe("gazipur");
+    expect(operatorListQuerySchema.parse({ division: "dhaka", district: "gazipur" }).district).toBe("gazipur");
+    expectSafeParseFailure(operatorListQuerySchema, { division: "unknown" });
+    expectSafeParseFailure(operatorListQuerySchema, { district: "unknown" });
+    expectSafeParseFailure(operatorListQuerySchema, { division: "dhaka", district: "khulna" });
+  });
+
   it("accepts zero fees and equal minimum/maximum bounds", () => {
     expect(
       operatorListQuerySchema.safeParse({ minFee: "0", maxFee: "0" }).success,
@@ -257,12 +266,21 @@ describe("public discovery DTO allowlists", () => {
       bio: "Public bio",
       qualifications: ["MBBS"],
       experienceYears: 10,
+      directoryRecordType: "real",
       department: {
         id: DEPARTMENT_ID,
         name: "Cardiology",
         slug: "cardiology",
         icon: "heart",
       },
+      specialties: [
+        {
+          id: DEPARTMENT_ID,
+          name: "Cardiology",
+          slug: "cardiology",
+          icon: "heart",
+        },
+      ],
       clinics: [
         {
           id: CLINIC_ID,
@@ -294,7 +312,9 @@ describe("public discovery DTO allowlists", () => {
         "bio",
         "qualifications",
         "experienceYears",
+        "directoryRecordType",
         "department",
+        "specialties",
         "clinics",
         "availableFeeRange",
       ].sort(),
@@ -365,11 +385,13 @@ describe("public discovery DTO allowlists", () => {
       id: OPERATOR_ID,
       name: "Dr. Duplicate Associations",
       qualifications: [],
+      directoryRecordType: "demo",
       department: {
         id: DEPARTMENT_ID,
         name: "Cardiology",
         slug: "cardiology",
       },
+      specialties: [],
       clinics: [
         {
           id: CLINIC_ID,

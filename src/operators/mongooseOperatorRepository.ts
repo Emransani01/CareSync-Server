@@ -11,7 +11,10 @@ import {
 } from "../models/OperatorProfile.model.js";
 import { RefreshSession } from "../models/RefreshSession.model.js";
 import { COLLECTION_NAMES } from "../models/shared/collectionNames.js";
-import type { BmdcConfirmationStatus } from "../models/shared/enums.js";
+import type {
+  BmdcConfirmationStatus,
+  DoctorDirectoryReviewStatus,
+} from "../models/shared/enums.js";
 import { User } from "../models/User.model.js";
 import { VerificationDocument } from "../models/VerificationDocument.model.js";
 import {
@@ -72,6 +75,24 @@ function bmdcStatusMatch(status: BmdcConfirmationStatus): Record<string, unknown
         ],
       }
     : { bmdcConfirmationStatus: status };
+}
+
+function directoryReviewStatusMatch(
+  status: DoctorDirectoryReviewStatus,
+): Record<string, unknown> {
+  if (status !== "not_required") {
+    return { directoryReviewStatus: status };
+  }
+  // Legacy profiles may predate the Phase 5 directory fields. The read mapper
+  // presents an absent status as "not_required", so the guarded write must
+  // match both the explicit fallback and a genuinely missing/null legacy field.
+  return {
+    $or: [
+      { directoryReviewStatus: "not_required" },
+      { directoryReviewStatus: { $exists: false } },
+      { directoryReviewStatus: null },
+    ],
+  };
 }
 
 function toOperatorProfileRecord(
@@ -406,6 +427,9 @@ export function createMongooseOperatorRepository(): OperatorRepository {
           name: 1,
           slug: 1,
           city: 1,
+          upazila: 1,
+          division: 1,
+          district: 1,
           address: 1,
           verificationStatus: 1,
         })
@@ -417,10 +441,31 @@ export function createMongooseOperatorRepository(): OperatorRepository {
           name: document.name,
           slug: document.slug,
           city: document.city,
+          ...(document.upazila !== undefined ? { upazila: document.upazila } : {}),
+          ...(document.division !== undefined ? { division: document.division } : {}),
+          ...(document.district !== undefined ? { district: document.district } : {}),
           address: document.address,
           verificationStatus: document.verificationStatus,
         }),
       );
+    },
+
+    async invalidateDirectoryReviewForNameChange(userId) {
+      if (!isObjectIdHex(userId)) {
+        return;
+      }
+      await OperatorProfile.updateOne(
+        { userId: toObjectId(userId), directoryRecordType: "real" },
+        {
+          $set: { directoryReviewStatus: "pending" },
+          $unset: {
+            directoryReviewedAt: 1,
+            directoryReviewedBy: 1,
+            directoryApprovalExpiresAt: 1,
+            directoryReviewReason: 1,
+          },
+        },
+      ).exec();
     },
 
     async updateProfileByUserId(userId, update: OperatorProfileUpdate) {
@@ -692,7 +737,7 @@ export function createMongooseOperatorRepository(): OperatorRepository {
         const document = await OperatorProfile.findOneAndUpdate(
           {
             userId: toObjectId(command.userId),
-            directoryReviewStatus: command.expectedStatus,
+            ...directoryReviewStatusMatch(command.expectedStatus),
           },
           {
             $set: {

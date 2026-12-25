@@ -9,6 +9,13 @@ export type DatabaseConnectionState =
   | "disconnecting"
   | "unknown";
 
+export type DatabaseTopology = "replica_set" | "standalone" | "unknown";
+
+export interface DatabaseTopologyReadiness {
+  topology: DatabaseTopology;
+  writablePrimary: boolean;
+}
+
 const CONNECTION_STATES: Record<number, DatabaseConnectionState> = {
   0: "disconnected",
   1: "connected",
@@ -43,6 +50,42 @@ export type TransactionOptions = {
 
 export function getDatabaseConnectionState(): DatabaseConnectionState {
   return CONNECTION_STATES[mongoose.connection.readyState] ?? "unknown";
+}
+
+/**
+ * Read-only topology probe used by readiness checks. Multi-document
+ * transactions require a replica set whose primary is writable; a standalone
+ * MongoDB (or a secondary) is reported as not transaction-ready. The driver's
+ * `hello` command is harmless and does not expose connection details to
+ * callers. Failures degrade to `unknown` rather than throwing.
+ */
+export async function getDatabaseTopology(): Promise<DatabaseTopologyReadiness> {
+  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+    return { topology: "unknown", writablePrimary: false };
+  }
+  try {
+    const hello = (await mongoose.connection.db.admin().command({
+      hello: 1,
+    })) as {
+      setName?: unknown;
+      isWritablePrimary?: unknown;
+      ismaster?: unknown;
+      ok?: unknown;
+    };
+    if (typeof hello.setName === "string" && hello.setName.length > 0) {
+      return {
+        topology: "replica_set",
+        writablePrimary:
+          hello.isWritablePrimary === true || hello.ismaster === true,
+      };
+    }
+    if (hello.ok === 1 || hello.ok === true) {
+      return { topology: "standalone", writablePrimary: true };
+    }
+    return { topology: "unknown", writablePrimary: false };
+  } catch {
+    return { topology: "unknown", writablePrimary: false };
+  }
 }
 
 export interface ConnectDatabaseOptions {

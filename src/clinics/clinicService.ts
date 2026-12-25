@@ -158,6 +158,7 @@ export class ClinicAdminService {
         : {}),
       address: input.address,
       city: input.city,
+      ...(input.upazila !== undefined ? { upazila: input.upazila } : {}),
       ...(input.division !== undefined ? { division: input.division } : {}),
       ...(input.district !== undefined ? { district: input.district } : {}),
       location: { longitude, latitude },
@@ -219,6 +220,13 @@ export class ClinicAdminService {
     if (input.city !== undefined) {
       patch.set.city = input.city;
       changedFields.push("city");
+    }
+    if (input.upazila === null) {
+      patch.unset.push("upazila");
+      changedFields.push("upazila");
+    } else if (input.upazila !== undefined) {
+      patch.set.upazila = input.upazila;
+      changedFields.push("upazila");
     }
     if (input.division === null || input.district === null) {
       patch.unset.push("division", "district");

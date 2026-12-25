@@ -129,4 +129,27 @@ describe("app security configuration", () => {
       error: { code: "RATE_LIMITED" },
     });
   });
+
+  it("applies the general API limiter to unversioned compatibility aliases", async () => {
+    const app = createApp({ rateLimits: { api: { limit: 3 } } });
+    const server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, "127.0.0.1", () => resolve(listening));
+    });
+    openServers.push(server);
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Test server did not expose a TCP port.");
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    expect((await fetch(`${baseUrl}/api/appointments`)).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/admin/operators`)).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/appointments`)).status).toBe(401);
+    const limited = await fetch(`${baseUrl}/api/admin/operators`);
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toMatchObject({
+      success: false,
+      error: { code: "RATE_LIMITED" },
+    });
+  });
 });

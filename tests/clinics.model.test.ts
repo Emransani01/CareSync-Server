@@ -69,6 +69,7 @@ describe("Clinic model registration and conventions", () => {
       "city",
       "division",
       "district",
+      "upazila",
       "location",
       "imageUrl",
       "imagePublicId",

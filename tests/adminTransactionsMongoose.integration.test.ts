@@ -316,4 +316,118 @@ describe("admin transaction audit Mongoose integration", () => {
       expect((caught as AppError).code).toBe("VALIDATION_ERROR");
     }
   });
+
+  it("lists only one patient's payments with deterministic pagination", async () => {
+    const patient = new Types.ObjectId();
+    const otherPatient = new Types.ObjectId();
+    const newestAppointment = new Types.ObjectId();
+    const middleAppointment = new Types.ObjectId();
+    const oldestAppointment = new Types.ObjectId();
+    const otherAppointment = new Types.ObjectId();
+
+    await Payment.collection.insertMany([
+      basePayment(newestAppointment, {
+        patientId: patient,
+        status: "paid",
+        tranId: "PATIENT-ME-1",
+        paidAt: new Date("2026-09-10T10:05:00.000Z"),
+        createdAt: new Date("2026-09-10T10:00:00.000Z"),
+        updatedAt: new Date("2026-09-10T10:05:00.000Z"),
+      }),
+      basePayment(middleAppointment, {
+        patientId: patient,
+        status: "refunded",
+        refundedAmountPoisha: 100_000,
+        refundedAt: new Date("2026-09-09T10:05:00.000Z"),
+        createdAt: new Date("2026-09-09T10:00:00.000Z"),
+        updatedAt: new Date("2026-09-09T10:05:00.000Z"),
+      }),
+      basePayment(oldestAppointment, {
+        patientId: patient,
+        status: "paid",
+        tranId: "PATIENT-ME-3",
+        paidAt: new Date("2026-09-08T10:05:00.000Z"),
+        createdAt: new Date("2026-09-08T10:00:00.000Z"),
+        updatedAt: new Date("2026-09-08T10:05:00.000Z"),
+      }),
+      basePayment(otherAppointment, {
+        patientId: otherPatient,
+        status: "paid",
+        tranId: "PATIENT-ME-OTHER",
+        paidAt: new Date("2026-09-11T10:05:00.000Z"),
+        createdAt: new Date("2026-09-11T10:00:00.000Z"),
+        updatedAt: new Date("2026-09-11T10:05:00.000Z"),
+      }),
+    ]);
+
+    const firstPage = await service.listPatientPayments(patient.toHexString(), {
+      page: "1",
+      limit: "2",
+    });
+    expect(firstPage.items.map((item) => item.appointmentId)).toEqual([
+      newestAppointment.toHexString(),
+      middleAppointment.toHexString(),
+    ]);
+    expect(firstPage.items.every((item) => item.patientId === patient.toHexString())).toBe(
+      true,
+    );
+    expect(firstPage.pagination).toEqual({
+      page: 1,
+      limit: 2,
+      totalItems: 3,
+      totalPages: 2,
+      hasNextPage: true,
+      hasPreviousPage: false,
+    });
+
+    const secondPage = await service.listPatientPayments(patient.toHexString(), {
+      page: "2",
+      limit: "2",
+    });
+    expect(secondPage.items.map((item) => item.appointmentId)).toEqual([
+      oldestAppointment.toHexString(),
+    ]);
+    expect(secondPage.pagination).toMatchObject({
+      page: 2,
+      limit: 2,
+      totalItems: 3,
+      totalPages: 2,
+      hasNextPage: false,
+      hasPreviousPage: true,
+    });
+
+    const otherResult = await service.listPatientPayments(
+      otherPatient.toHexString(),
+      {},
+    );
+    expect(otherResult.items.map((item) => item.appointmentId)).toEqual([
+      otherAppointment.toHexString(),
+    ]);
+    expect(otherResult.pagination).toEqual({
+      page: 1,
+      limit: 10,
+      totalItems: 1,
+      totalPages: 1,
+      hasNextPage: false,
+      hasPreviousPage: false,
+    });
+  });
+
+  it("rejects patient payment-history query overrides and invalid bounds", async () => {
+    const patientId = new Types.ObjectId().toHexString();
+    const otherPatientId = new Types.ObjectId().toHexString();
+    for (const query of [
+      { patientId: otherPatientId },
+      { page: "0" },
+      { limit: "101" },
+      { unexpected: "true" },
+    ]) {
+      const caught = await service
+        .listPatientPayments(patientId, query)
+        .then(() => undefined, (error: unknown) => error);
+      expect(caught).toBeInstanceOf(AppError);
+      expect((caught as AppError).statusCode).toBe(400);
+      expect((caught as AppError).code).toBe("VALIDATION_ERROR");
+    }
+  });
 });

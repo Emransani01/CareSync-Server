@@ -16,6 +16,9 @@ export interface OperatorClinicAssociation {
   name: string;
   slug: string;
   city: string;
+  upazila?: string;
+  division?: string;
+  district?: string;
   address: string;
 }
 
@@ -54,6 +57,7 @@ export interface ClinicPublicRecord {
   description?: string;
   address: string;
   city: string;
+  upazila?: string;
   division?: string;
   district?: string;
   location: ClinicLocationRecord;

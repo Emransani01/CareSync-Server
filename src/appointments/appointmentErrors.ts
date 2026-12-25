@@ -65,3 +65,11 @@ export function appointmentNotConfirmable(): AppError {
     "The appointment cannot be confirmed by a payment.",
   );
 }
+
+export function appointmentRefundRequired(): AppError {
+  return new AppError(
+    409,
+    "APPOINTMENT_REFUND_REQUIRED",
+    "This appointment has a captured payment balance. An administrator must complete the refund before the appointment can be cancelled.",
+  );
+}

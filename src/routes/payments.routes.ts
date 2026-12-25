@@ -66,6 +66,17 @@ export function createPaymentsRouter(
   );
 
   router.get(
+    "/me",
+    asyncRoute(async (request, response) => {
+      const result = await paymentService.listPatientPayments(
+        authContext(request).userId,
+        request.query,
+      );
+      response.status(200).json({ success: true, data: result });
+    }),
+  );
+
+  router.get(
     "/appointments/:appointmentId",
     asyncRoute(async (request, response) => {
       const payments = await paymentService.listPaymentsForAppointment(

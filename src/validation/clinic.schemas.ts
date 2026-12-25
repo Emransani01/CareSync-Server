@@ -14,6 +14,7 @@ import {
   CLINIC_IMAGE_URL_MAX_LENGTH,
   CLINIC_NAME_MAX_LENGTH,
   CLINIC_SLUG_MAX_LENGTH,
+  CLINIC_UPAZILA_MAX_LENGTH,
 } from "../models/Clinic.model.js";
 import { SLUG_PATTERN } from "../models/shared/slug.js";
 import { objectIdSchema } from "./auth.schemas.js";
@@ -72,6 +73,11 @@ const clinicCitySchema = z
     CLINIC_CITY_MAX_LENGTH,
     `City must be at most ${CLINIC_CITY_MAX_LENGTH} characters.`,
   );
+const clinicUpazilaSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(CLINIC_UPAZILA_MAX_LENGTH);
 
 const clinicDivisionSchema = z.enum([...DIVISION_SLUGS]);
 const clinicDistrictSchema = z.enum([...DISTRICT_SLUGS]);
@@ -177,6 +183,7 @@ export const clinicCreateSchema = z
     description: clinicDescriptionSchema.optional(),
     address: clinicAddressSchema,
     city: clinicCitySchema,
+    upazila: clinicUpazilaSchema.optional(),
     division: clinicDivisionSchema.optional(),
     district: clinicDistrictSchema.optional(),
     location: clinicLocationSchema,
@@ -194,6 +201,7 @@ export const clinicUpdateSchema = z
     description: clinicDescriptionSchema.nullable().optional(),
     address: clinicAddressSchema.optional(),
     city: clinicCitySchema.optional(),
+    upazila: clinicUpazilaSchema.nullable().optional(),
     division: clinicDivisionSchema.nullable().optional(),
     district: clinicDistrictSchema.nullable().optional(),
     location: clinicLocationSchema.optional(),

@@ -78,5 +78,16 @@ export function createAIConversationsRouter(
     }),
   );
 
+  router.delete(
+    "/:conversationId",
+    asyncRoute(async (request, response) => {
+      const result = await aiService.deleteMyConversation(
+        authContext(request).userId,
+        request.params.conversationId,
+      );
+      response.status(200).json({ success: true, data: result });
+    }),
+  );
+
   return router;
 }

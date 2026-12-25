@@ -149,6 +149,38 @@ export const operatorQueueQuerySchema = z
   })
   .strict();
 
+const adminLimitSchema = z
+  .string()
+  .trim()
+  .regex(/^\d+$/, "limit must be a positive integer.")
+  .default("20")
+  .transform((value) => Number(value))
+  .pipe(
+    z
+      .number()
+      .int()
+      .min(1, "limit must be at least 1.")
+      .max(100, "limit must not exceed 100."),
+  );
+
+/**
+ * Admin-only platform-wide appointment oversight query. Identity filters are
+ * optional ObjectIds and all free-text query parameters are rejected by the
+ * strict schema.
+ */
+export const adminAppointmentListQuerySchema = z
+  .object({
+    ...appointmentListBase,
+    limit: adminLimitSchema,
+    sort: z.enum(["asc", "desc"]).default("desc"),
+    patientId: objectIdSchema.optional(),
+    operatorId: objectIdSchema.optional(),
+    clinicId: objectIdSchema.optional(),
+    departmentId: objectIdSchema.optional(),
+  })
+  .strict()
+  .superRefine(refineAppointmentRange);
+
 export type AppointmentCreateInput = z.infer<typeof appointmentCreateSchema>;
 export type AppointmentCancelInput = z.infer<typeof appointmentCancelSchema>;
 export type AppointmentRescheduleInput = z.infer<
@@ -157,5 +189,8 @@ export type AppointmentRescheduleInput = z.infer<
 export type AppointmentListQuery = z.infer<typeof appointmentListQuerySchema>;
 export type OperatorAppointmentListQuery = z.infer<
   typeof operatorAppointmentListQuerySchema
+>;
+export type AdminAppointmentListQuery = z.infer<
+  typeof adminAppointmentListQuerySchema
 >;
 export type OperatorQueueQuery = z.infer<typeof operatorQueueQuerySchema>;

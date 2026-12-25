@@ -17,6 +17,8 @@ import type {
   AppendAIExchangeCommand,
   AppendAIExchangeResult,
   CreateAIConversationCommand,
+  DeleteAIConversationCommand,
+  DeleteAIConversationResult,
   ListAIConversationsQuery,
   PaginatedAIConversations,
 } from "./aiConversationRepository.js";
@@ -220,6 +222,35 @@ export function createMongooseAIConversationRepository(): AIConversationReposito
           { session },
         );
         return { status: "updated", conversation: toConversationRecord(conversation) };
+      });
+    },
+
+    async deleteConversation(
+      command: DeleteAIConversationCommand,
+    ): Promise<DeleteAIConversationResult> {
+      if (!isObjectIdHex(command.conversationId)) {
+        return { status: "not-found" };
+      }
+      return withTransaction(async (session) => {
+        const deleted = await AIConversation.findOneAndDelete({
+          _id: toObjectId(command.conversationId),
+          userId: toObjectId(command.userId),
+        })
+          .session(session)
+          .exec();
+        if (!deleted) {
+          return { status: "not-found" };
+        }
+        await AuditLog.create(
+          [
+            toAuditLogDocument({
+              ...command.audit,
+              entityId: deleted._id.toString(),
+            }),
+          ],
+          { session },
+        );
+        return { status: "deleted" };
       });
     },
   };

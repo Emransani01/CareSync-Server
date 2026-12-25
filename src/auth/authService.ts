@@ -67,10 +67,19 @@ export interface LoginInput {
   password: string;
 }
 
+export interface OperatorDirectoryNameInvalidator {
+  /**
+   * Called before an account name change is persisted so an approved real
+   * directory listing can never remain public under the new, unsourced name.
+   */
+  invalidateDirectoryReviewForNameChange(userId: string): Promise<void>;
+}
+
 export interface AuthServiceDependencies {
   repository: AuthRepository;
   config: AuthConfig;
   now?: () => Date;
+  operatorDirectoryNameInvalidator?: OperatorDirectoryNameInvalidator;
 }
 
 function isDuplicateKeyError(error: unknown): boolean {
@@ -137,11 +146,16 @@ export class AuthService {
   private readonly repository: AuthRepository;
   private readonly config: AuthConfig;
   private readonly now: () => Date;
+  private readonly operatorDirectoryNameInvalidator:
+    | OperatorDirectoryNameInvalidator
+    | undefined;
 
   constructor(dependencies: AuthServiceDependencies) {
     this.repository = dependencies.repository;
     this.config = dependencies.config;
     this.now = dependencies.now ?? (() => new Date());
+    this.operatorDirectoryNameInvalidator =
+      dependencies.operatorDirectoryNameInvalidator;
   }
 
   private async issueSession(user: AuthUserRecord): Promise<IssuedAuthResult> {
@@ -403,6 +417,20 @@ export class AuthService {
       patientProfileUpdateSchema,
       rawInput,
     );
+    if (input.name !== undefined) {
+      const currentUser = await this.repository.findUserById(userId);
+      if (
+        currentUser &&
+        currentUser.name.trim() !== input.name &&
+        this.operatorDirectoryNameInvalidator
+      ) {
+        // Fail-safe ordering: hide an approved real directory listing before
+        // the changed name can become publicly visible on the User document.
+        await this.operatorDirectoryNameInvalidator.invalidateDirectoryReviewForNameChange(
+          userId,
+        );
+      }
+    }
     const update: UserProfileUpdate = { set: {}, unset: [] };
     if (input.name !== undefined) {
       update.set.name = input.name;

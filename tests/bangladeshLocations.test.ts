@@ -33,6 +33,9 @@ describe("Bangladesh location reference data", () => {
     expect(new Set(BANGLADESH_DISTRICTS.map((item) => item.slug)).size).toBe(
       64,
     );
+    expect(new Set(BANGLADESH_DISTRICTS.map((item) => item.name)).size).toBe(
+      64,
+    );
     for (const district of BANGLADESH_DISTRICTS) {
       expect(district.code).toMatch(/^BD-\d{2}$/);
       expect(findDistrictBySlug(district.slug)).toBe(district);

@@ -27,6 +27,7 @@ import { buildPaginationMetadata, computeSkip } from "../utils/pagination.js";
 import { objectIdSchema } from "../validation/auth.schemas.js";
 import {
   adminTransactionListQuerySchema,
+  patientPaymentListQuerySchema,
   paymentInitiateSchema,
 } from "../validation/payment.schemas.js";
 import { zonedDayRange } from "../scheduling/time.js";
@@ -125,16 +126,23 @@ export interface StripeWebhookResult {
   recoveryId?: string;
 }
 
+interface PaymentListPagination {
+  page: number;
+  limit: number;
+  totalItems: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
 export interface AdminTransactionListResult {
   items: AdminTransactionDto[];
-  pagination: {
-    page: number;
-    limit: number;
-    totalItems: number;
-    totalPages: number;
-    hasNextPage: boolean;
-    hasPreviousPage: boolean;
-  };
+  pagination: PaymentListPagination;
+}
+
+export interface PatientPaymentListResult {
+  items: PaymentDto[];
+  pagination: PaymentListPagination;
 }
 
 const PAYMENT_INITIATE_SCOPE = "payment.initiate";
@@ -1249,6 +1257,36 @@ export class PaymentService {
         }
       }
     }
+  }
+
+  /**
+   * Patient-only payment history. The patient identity comes exclusively from
+   * the authenticated actor; the repository query is scoped to that patient
+   * before newest-first pagination is applied.
+   */
+  async listPatientPayments(
+    patientId: string,
+    rawQuery: unknown,
+  ): Promise<PatientPaymentListResult> {
+    const ownerId = parseWithZod(objectIdSchema, patientId);
+    const query = parseWithZod(
+      patientPaymentListQuerySchema,
+      rawQuery ?? {},
+    );
+    const skip = computeSkip(query.page, query.limit);
+    const result = await this.repository.listPayments({
+      patientId: ownerId,
+      skip,
+      limit: query.limit,
+    });
+    return {
+      items: result.items.map(toPaymentDto),
+      pagination: buildPaginationMetadata(
+        query.page,
+        query.limit,
+        result.totalItems,
+      ),
+    };
   }
 
   async listPaymentsForAppointment(

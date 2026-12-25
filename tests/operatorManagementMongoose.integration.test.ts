@@ -1408,6 +1408,42 @@ describe("Mongoose operator management integration", () => {
     expect(visible.text).toContain('"directoryRecordType":"real"');
     expect(visible.text).not.toContain("hospital.example.test");
 
+    const accountForNoOp = await User.findById(operator.userId).lean().exec();
+    if (!accountForNoOp) {
+      throw new Error("Expected seeded operator account.");
+    }
+    const noOp = await request("PATCH", "/api/v1/operators/me", {
+      token: operator.token,
+      body: {
+        name: accountForNoOp.name,
+        departmentId: departmentId.toHexString(),
+        qualifications: persisted?.qualifications ?? [],
+        specialtyDepartmentIds: [],
+      },
+    });
+    expect(noOp.status).toBe(200);
+    const afterNoOp = await OperatorProfile.findById(operator.profileId)
+      .select("+profileProvenance +directoryReviewHistory +directoryReviewedBy +directoryReviewReason")
+      .lean()
+      .exec();
+    expect(afterNoOp?.directoryRecordType).toBe("real");
+    expect(afterNoOp?.directoryReviewStatus).toBe("approved");
+    expect(afterNoOp?.directoryApprovalExpiresAt).toEqual(
+      persisted?.directoryApprovalExpiresAt,
+    );
+    expect(afterNoOp?.directoryReviewedAt).toEqual(persisted?.directoryReviewedAt);
+    expect(afterNoOp?.directoryReviewedBy).toEqual(persisted?.directoryReviewedBy);
+    expect(afterNoOp?.directoryReviewReason).toBe(
+      persisted?.directoryReviewReason,
+    );
+    expect(afterNoOp?.directoryReviewHistory).toEqual(
+      persisted?.directoryReviewHistory,
+    );
+    expect(afterNoOp?.profileProvenance).toEqual(persisted?.profileProvenance);
+    const stillVisible = await request("GET", "/api/v1/operators?limit=50");
+    expect(stillVisible.status).toBe(200);
+    expect(stillVisible.text).toContain(operator.userId.toHexString());
+
     const changed = await request("PATCH", "/api/v1/operators/me", {
       token: operator.token,
       body: { professionalTitle: "Consultant" },
@@ -1423,5 +1459,196 @@ describe("Mongoose operator management integration", () => {
     expect(afterChange?.bmdcConfirmationStatus).toBe("not_submitted");
     const hidden = await request("GET", "/api/v1/operators?limit=50");
     expect(hidden.text).not.toContain(operator.userId.toHexString());
+  });
+
+  it("invalidates an approved real directory listing when the account name changes through /auth/me", async () => {
+    const admin = await createAdmin();
+    const departmentId = await createDepartment();
+    const operator = await createOperator({
+      departmentId,
+      verificationStatus: "verified",
+    });
+    const now = new Date();
+    const approvalExpiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+    const initialApproval = {
+      decision: "approved",
+      decidedAt: now,
+      decidedBy: admin.id,
+      reason: "Initial directory approval.",
+    };
+    await OperatorProfile.collection.updateOne(
+      { _id: operator.profileId },
+      {
+        $set: {
+          directoryRecordType: "real",
+          directoryReviewStatus: "approved",
+          directoryReviewedAt: now,
+          directoryReviewedBy: admin.id,
+          directoryApprovalExpiresAt: approvalExpiresAt,
+          directoryReviewReason: "Initial directory approval.",
+          directoryReviewHistory: [initialApproval],
+          bmdcRegistrationNumber: "A-12345",
+          bmdcConfirmationStatus: "officially_confirmed",
+          bmdcConfirmedAt: now,
+          bmdcReviewHistory: [],
+        },
+      },
+    );
+
+    const visibleBefore = await request("GET", "/api/v1/operators?limit=50");
+    expect(visibleBefore.status).toBe(200);
+    expect(visibleBefore.text).toContain(operator.userId.toHexString());
+
+    const renamed = await request("PATCH", "/api/v1/auth/me", {
+      token: operator.token,
+      body: { name: "Dr Synthetic Renamed" },
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.body).toMatchObject({
+      success: true,
+      data: {
+        user: {
+          id: operator.userId.toHexString(),
+          name: "Dr Synthetic Renamed",
+        },
+      },
+    });
+
+    const persisted = await OperatorProfile.collection.findOne({
+      _id: operator.profileId,
+    });
+    expect(persisted?.directoryRecordType).toBe("real");
+    expect(persisted?.directoryReviewStatus).toBe("pending");
+    expect(persisted?.directoryReviewedAt).toBeUndefined();
+    expect(persisted?.directoryReviewedBy).toBeUndefined();
+    expect(persisted?.directoryApprovalExpiresAt).toBeUndefined();
+    expect(persisted?.directoryReviewReason).toBeUndefined();
+    expect(persisted?.directoryReviewHistory).toEqual([initialApproval]);
+    expect(persisted?.bmdcRegistrationNumber).toBe("A-12345");
+    expect(persisted?.bmdcConfirmationStatus).toBe("officially_confirmed");
+    expect(persisted?.bmdcConfirmedAt).toEqual(now);
+
+    const hidden = await request("GET", "/api/v1/operators?limit=50");
+    expect(hidden.status).toBe(200);
+    expect(hidden.text).not.toContain(operator.userId.toHexString());
+  });
+
+  it("allows admin approval of a raw legacy profile missing directory status and type fields", async () => {
+    const admin = await createAdmin();
+    const departmentId = await createDepartment();
+    const operator = await createOperator({
+      departmentId,
+      verificationStatus: "verified",
+    });
+    const account = await User.findById(operator.userId).lean().exec();
+    if (!account) {
+      throw new Error("Expected seeded operator account.");
+    }
+
+    await OperatorProfile.collection.updateOne(
+      { _id: operator.profileId },
+      {
+        $unset: {
+          directoryRecordType: "",
+          directoryReviewStatus: "",
+          directoryReviewHistory: "",
+        },
+      },
+    );
+
+    const checkedAt = new Date().toISOString();
+    const sourceReferences = [
+      {
+        field: "name",
+        claimKey: account.name,
+        sourceType: "hospital_website",
+        sourceUrl: "https://hospital.example.test/doctors/legacy-name",
+        checkedAt,
+        pageLocator: "Doctor profile heading",
+      },
+      {
+        field: "departmentId",
+        claimKey: departmentId.toHexString(),
+        sourceType: "hospital_website",
+        sourceUrl: "https://hospital.example.test/doctors/legacy-specialty",
+        checkedAt,
+        pageLocator: "Specialty section",
+      },
+    ];
+    const sourceIds: string[] = [];
+    for (const source of sourceReferences) {
+      const submitted = await request("POST", "/api/v1/operators/me/provenance", {
+        token: operator.token,
+        body: source,
+      });
+      expect(submitted.status).toBe(201);
+      const payload = submitted.body as {
+        data: { profile: { profileProvenance: Array<{ id: string }> } };
+      };
+      sourceIds.push(payload.data.profile.profileProvenance.at(-1)!.id);
+    }
+    for (const sourceId of sourceIds) {
+      const accepted = await request(
+        "PATCH",
+        `/api/v1/admin/operators/${operator.userId.toHexString()}/provenance/${sourceId}`,
+        {
+          token: admin.token,
+          body: {
+            decision: "accepted",
+            reason: "Compared to current institutional source.",
+          },
+        },
+      );
+      expect(accepted.status).toBe(200);
+    }
+
+    const legacyDetail = await request(
+      "GET",
+      `/api/v1/admin/operators/${operator.userId.toHexString()}`,
+      { token: admin.token },
+    );
+    expect(legacyDetail.status).toBe(200);
+    expect(legacyDetail.body).toMatchObject({
+      success: true,
+      data: {
+        operator: {
+          directoryRecordType: "demo",
+          directoryReviewStatus: "not_required",
+          directoryReadiness: { ready: true },
+        },
+      },
+    });
+
+    const approval = await request(
+      "PATCH",
+      `/api/v1/admin/operators/${operator.userId.toHexString()}/directory-review`,
+      {
+        token: admin.token,
+        body: {
+          decision: "approved",
+          duplicateCheckCompleted: false,
+          reason: "Legacy profile claims have current accepted sources.",
+        },
+      },
+    );
+    expect(approval.status).toBe(200);
+    expect(approval.body).toMatchObject({
+      success: true,
+      data: {
+        operator: {
+          directoryRecordType: "real",
+          directoryReviewStatus: "approved",
+        },
+      },
+    });
+
+    const persisted = await OperatorProfile.collection.findOne({
+      _id: operator.profileId,
+    });
+    expect(persisted?.directoryRecordType).toBe("real");
+    expect(persisted?.directoryReviewStatus).toBe("approved");
+    expect(persisted?.directoryReviewHistory).toHaveLength(1);
+    expect(persisted?.directoryReviewHistory?.[0]?.decision).toBe("approved");
+    expect(persisted?.bmdcConfirmationStatus).toBe("not_submitted");
   });
 });

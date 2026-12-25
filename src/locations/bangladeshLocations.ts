@@ -1,7 +1,8 @@
 /**
  * Canonical Bangladesh administrative location reference data.
  *
- * Source: ISO 3166-2:BD (the ISO 3166-2 entry for Bangladesh, which reflects
+ * Source: ISO Online Browsing Platform, ISO 3166-2:BD
+ * (https://www.iso.org/obp/ui/#iso:code:3166:BD, which reflects
  * the Government of Bangladesh's post-2018 English spellings). Division codes
  * are `BD-A`..`BD-H`; district codes are `BD-01`..`BD-64`. The dataset has
  * exactly 8 divisions and 64 districts, and every district belongs to exactly

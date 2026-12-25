@@ -337,6 +337,23 @@ export class InMemoryOperatorRepository implements OperatorRepository {
     return this.clinics.filter((entry) => wanted.has(entry.id));
   }
 
+  async invalidateDirectoryReviewForNameChange(
+    userId: string,
+  ): Promise<void> {
+    const index = this.findProfileIndex(userId);
+    const profile = this.profiles[index];
+    if (!profile || profile.directoryRecordType !== "real") {
+      return;
+    }
+    profile.directoryReviewStatus = "pending";
+    delete profile.directoryReviewedAt;
+    delete profile.directoryReviewedBy;
+    delete profile.directoryApprovalExpiresAt;
+    delete profile.directoryReviewReason;
+    profile.updatedAt = this.now();
+    this.profiles[index] = profile;
+  }
+
   async updateProfileByUserId(
     userId: string,
     update: OperatorProfileUpdate,

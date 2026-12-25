@@ -15,6 +15,8 @@ export const STALE_HOLD_SWEEP_MAX_BATCHES_DEFAULT = 10;
 export interface StaleHoldSweepOptions {
   batchSize?: number;
   maxBatches?: number;
+  /** Called immediately before every batch; may abort if distributed ownership was lost. */
+  beforeBatch?: () => void | Promise<void>;
 }
 
 export interface StaleHoldSweepSummary {
@@ -76,6 +78,7 @@ export async function runStaleHoldSweep(
   logger.info("Stale hold sweep started", { batchSize, maxBatches });
   try {
     for (let batch = 0; batch < maxBatches; batch += 1) {
+      await options.beforeBatch?.();
       const result = await target.expireStaleHolds({ limit: batchSize });
       batches += 1;
       checked += result.checked;

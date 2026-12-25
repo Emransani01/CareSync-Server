@@ -76,7 +76,7 @@ beforeAll(async () => {
     User.createIndexes(),
     OperatorProfile.createIndexes(),
   ]);
-  reviews = createMongooseReviewRepository();
+  reviews = createMongooseReviewRepository({ now: () => NOW });
   favorites = createMongooseFavoriteRepository();
 }, 180_000);
 
@@ -451,6 +451,168 @@ describe("review and favorite Mongoose repositories", () => {
     });
     expect(filtered.totalItems).toBe(2);
     expect(filtered.items).toHaveLength(1);
+  });
+
+  it("filters top-rated operators by public directory visibility and additional specialties before pagination", async () => {
+    const primaryDepartmentId = new Types.ObjectId();
+    const specialtyDepartmentId = new Types.ObjectId();
+    const clinicId = new Types.ObjectId();
+    const adminId = new Types.ObjectId();
+    const patientId = new Types.ObjectId();
+    await User.create({
+      _id: patientId,
+      name: "Synthetic Patient",
+      email: "synthetic-patient-visibility@example.test",
+      role: "patient",
+      status: "active",
+      emailVerified: true,
+    });
+
+    const operators: Array<{
+      rating: number;
+      specialty: boolean;
+      directoryRecordType?: "demo" | "real";
+      directoryReviewStatus?: "not_required" | "pending" | "approved" | "rejected";
+      directoryApprovalExpiresAt?: Date;
+    }> = [
+      {
+        rating: 5,
+        specialty: false,
+        directoryRecordType: "real",
+        directoryReviewStatus: "pending",
+      },
+      {
+        rating: 5,
+        specialty: false,
+        directoryRecordType: "real",
+        directoryReviewStatus: "rejected",
+      },
+      {
+        rating: 5,
+        specialty: false,
+        directoryRecordType: "real",
+        directoryReviewStatus: "approved",
+        directoryApprovalExpiresAt: new Date(NOW.getTime() - 60_000),
+      },
+      {
+        rating: 5,
+        specialty: true,
+        directoryRecordType: "real",
+        directoryReviewStatus: "pending",
+      },
+      {
+        rating: 4,
+        specialty: true,
+      },
+      {
+        rating: 3,
+        specialty: false,
+      },
+    ];
+
+    for (const [index, entry] of operators.entries()) {
+      const operatorId = new Types.ObjectId();
+      await User.create({
+        _id: operatorId,
+        name: `Dr Synthetic Visibility ${index}`,
+        email: `synthetic-visibility-${index}@example.test`,
+        role: "operator",
+        status: "active",
+        emailVerified: true,
+      });
+      // Raw insert: pre-existing expired/approved records violate current
+      // schema-level approval invariants by design in this fixture.
+      await OperatorProfile.collection.insertOne({
+        userId: operatorId,
+        licenseNumber: `SYN-VIS-${index}`,
+        qualifications: ["MBBS"],
+        departmentId: primaryDepartmentId,
+        specialtyDepartmentIds: entry.specialty
+          ? [specialtyDepartmentId]
+          : [],
+        clinicIds: [clinicId],
+        verificationStatus: "verified",
+        verifiedAt: NOW,
+        verifiedBy: adminId,
+        directoryRecordType: entry.directoryRecordType ?? "demo",
+        directoryReviewStatus: entry.directoryReviewStatus ?? "not_required",
+        ...(entry.directoryApprovalExpiresAt
+          ? { directoryApprovalExpiresAt: entry.directoryApprovalExpiresAt }
+          : {}),
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+      const appointment = await seedCompletedAppointment({
+        patientId,
+        operatorId,
+        clinicId,
+        departmentId: primaryDepartmentId,
+      });
+      await Review.create({
+        appointmentId: appointment._id,
+        patientId,
+        operatorId,
+        clinicId,
+        rating: entry.rating,
+        status: "approved",
+      });
+    }
+
+    const visibleSpecialistId = await User.findOne({
+      email: "synthetic-visibility-4@example.test",
+    })
+      .select({ _id: 1 })
+      .lean()
+      .exec();
+    const visiblePrimaryId = await User.findOne({
+      email: "synthetic-visibility-5@example.test",
+    })
+      .select({ _id: 1 })
+      .lean()
+      .exec();
+    if (!visibleSpecialistId || !visiblePrimaryId) {
+      throw new Error("Expected visible synthetic operators.");
+    }
+
+    const firstPage = await reviews.listTopRatedOperators({
+      skip: 0,
+      limit: 1,
+    });
+    expect(firstPage.totalItems).toBe(2);
+    expect(firstPage.items).toEqual([
+      {
+        operatorId: visibleSpecialistId._id.toString(),
+        averageRating: 4,
+        reviewCount: 1,
+      },
+    ]);
+
+    const secondPage = await reviews.listTopRatedOperators({
+      skip: 1,
+      limit: 1,
+    });
+    expect(secondPage.totalItems).toBe(2);
+    expect(secondPage.items).toEqual([
+      {
+        operatorId: visiblePrimaryId._id.toString(),
+        averageRating: 3,
+        reviewCount: 1,
+      },
+    ]);
+
+    const specialtyOnly = await reviews.listTopRatedOperators({
+      departmentId: specialtyDepartmentId.toString(),
+      skip: 0,
+      limit: 10,
+    });
+    expect(specialtyOnly.totalItems).toBe(1);
+    expect(specialtyOnly.items).toEqual([
+      {
+        operatorId: visibleSpecialistId._id.toString(),
+        averageRating: 4,
+        reviewCount: 1,
+      },
+    ]);
   });
 
   it("upserts favorites idempotently, scopes lists by owner, and removes only the owner's favorite", async () => {

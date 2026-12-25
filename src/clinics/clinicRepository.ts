@@ -13,6 +13,7 @@ export interface ClinicRecord {
   description?: string;
   address: string;
   city: string;
+  upazila?: string;
   division?: string;
   district?: string;
   location: ClinicLocationRecord;
@@ -48,6 +49,7 @@ export interface CreateClinicCommand {
   description?: string;
   address: string;
   city: string;
+  upazila?: string;
   division?: string;
   district?: string;
   location: ClinicLocationRecord;
@@ -65,6 +67,7 @@ export interface ClinicUpdatePatch {
     description?: string;
     address?: string;
     city?: string;
+    upazila?: string;
     division?: string;
     district?: string;
     location?: ClinicLocationRecord;
@@ -72,7 +75,7 @@ export interface ClinicUpdatePatch {
     departmentIds?: string[];
     amenities?: string[];
   };
-  unset: ("description" | "division" | "district" | "imageUrl")[];
+  unset: ("description" | "division" | "district" | "upazila" | "imageUrl")[];
 }
 
 export interface UpdateClinicCommand {

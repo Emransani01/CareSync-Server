@@ -25,6 +25,7 @@ export const CLINIC_SLUG_MAX_LENGTH = 160;
 export const CLINIC_DESCRIPTION_MAX_LENGTH = 3000;
 export const CLINIC_ADDRESS_MAX_LENGTH = 300;
 export const CLINIC_CITY_MAX_LENGTH = 100;
+export const CLINIC_UPAZILA_MAX_LENGTH = 100;
 export const CLINIC_IMAGE_URL_MAX_LENGTH = 2048;
 export const CLINIC_IMAGE_PUBLIC_ID_MAX_LENGTH = 255;
 export const CLINIC_AMENITY_MAX_LENGTH = 80;
@@ -41,6 +42,7 @@ export interface ClinicFields {
   description?: string;
   address: string;
   city: string;
+  upazila?: string;
   /**
    * Structured Bangladesh location, stored as canonical slugs from
    * `src/locations/bangladeshLocations.ts`. Optional for backward
@@ -157,6 +159,11 @@ const clinicSchema = new Schema<ClinicFields>(
       required: true,
       trim: true,
       maxlength: CLINIC_CITY_MAX_LENGTH,
+    },
+    upazila: {
+      type: String,
+      trim: true,
+      maxlength: CLINIC_UPAZILA_MAX_LENGTH,
     },
     // Optional structured location. Legacy records without these fields stay
     // valid; no value is ever guessed from `city`.
@@ -294,6 +301,10 @@ clinicSchema.index(
 clinicSchema.index(
   { division: 1, district: 1, verificationStatus: 1 },
   { name: "idx_clinics_division_district_status" },
+);
+clinicSchema.index(
+  { district: 1, verificationStatus: 1 },
+  { name: "idx_clinics_district_status" },
 );
 
 export const Clinic = registerModel<ClinicFields>(

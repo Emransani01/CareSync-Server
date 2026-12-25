@@ -12,6 +12,7 @@ import {
 } from "vitest";
 
 import { createApp } from "../src/app.js";
+import { createMongooseAuditLogRepository } from "../src/audit/mongooseAuditLogRepository.js";
 import { createMongooseAppointmentRepository } from "../src/appointments/mongooseAppointmentRepository.js";
 import { AppointmentService } from "../src/appointments/appointmentService.js";
 import { hashPassword } from "../src/auth/password.js";
@@ -719,5 +720,130 @@ describe("appointment Mongoose integration (replica set)", () => {
     );
     expect(queue.items.map((item) => item.id)).toContain(rescheduled.id);
     expect(queue.items.map((item) => item.id)).toContain(occupant?._id.toString());
+  });
+
+  it("supports admin oversight clinic/department filters and metadata-only audit persistence", async () => {
+    const auditRepository = createMongooseAuditLogRepository();
+    const adminService = new AppointmentService({
+      repository: services.appointmentRepository,
+      lockService: services.lockService,
+      audit: auditRepository,
+      now,
+    });
+    const adminId = new Types.ObjectId().toHexString();
+    const patientId = new Types.ObjectId();
+    const operatorId = new Types.ObjectId();
+    const clinicOne = new Types.ObjectId();
+    const clinicTwo = new Types.ObjectId();
+    const departmentOne = new Types.ObjectId();
+    const departmentTwo = new Types.ObjectId();
+    const reason = "Synthetic persisted admin cancellation reason";
+
+    const seed = (
+      clinicId: Types.ObjectId,
+      departmentId: Types.ObjectId,
+      status: "confirmed" | "cancelled",
+      startsAt: string,
+      cancellationReason?: string,
+    ) =>
+      Appointment.create({
+        patientId,
+        operatorId,
+        clinicId,
+        departmentId,
+        slotId: new Types.ObjectId(),
+        mode: "in_person",
+        status,
+        attendance: "not_marked",
+        startsAt: new Date(startsAt),
+        endsAt: new Date(new Date(startsAt).getTime() + 30 * 60 * 1000),
+        consultationFeePoisha: 150_000,
+        ...(cancellationReason ? { cancellationReason } : {}),
+      });
+
+    const first = await seed(
+      clinicOne,
+      departmentOne,
+      "confirmed",
+      "2026-08-03T03:00:00.000Z",
+    );
+    const second = await seed(
+      clinicOne,
+      departmentOne,
+      "cancelled",
+      "2026-08-04T03:00:00.000Z",
+      reason,
+    );
+    const third = await seed(
+      clinicTwo,
+      departmentTwo,
+      "confirmed",
+      "2026-08-05T03:00:00.000Z",
+    );
+
+    const byClinic = await adminService.listAdminAppointments(adminId, {
+      clinicId: clinicOne.toHexString(),
+      departmentId: departmentOne.toHexString(),
+      sort: "asc",
+    });
+    expect(byClinic.items.map((item) => item.id)).toEqual([
+      first._id.toString(),
+      second._id.toString(),
+    ]);
+    expect(byClinic.pagination.totalItems).toBe(2);
+
+    const confirmedInClinic = await adminService.listAdminAppointments(adminId, {
+      clinicId: clinicOne.toHexString(),
+      status: "confirmed",
+    });
+    expect(confirmedInClinic.items.map((item) => item.id)).toEqual([
+      first._id.toString(),
+    ]);
+
+    const byDhakaDate = await adminService.listAdminAppointments(adminId, {
+      date: "2026-08-05",
+    });
+    expect(byDhakaDate.items.map((item) => item.id)).toEqual([
+      third._id.toString(),
+    ]);
+
+    const detail = await adminService.getAdminAppointment(
+      adminId,
+      third._id.toString(),
+    );
+    expect(detail).toMatchObject({
+      id: third._id.toString(),
+      patientId: patientId.toString(),
+      operatorId: operatorId.toString(),
+      clinicId: clinicTwo.toString(),
+      departmentId: departmentTwo.toString(),
+      status: "confirmed",
+    });
+    await expectAppError(
+      adminService.getAdminAppointment(
+        adminId,
+        new Types.ObjectId().toHexString(),
+      ),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+
+    const audits = await AuditLog.find({
+      action: { $in: ["admin.appointments_listed", "admin.appointment_viewed"] },
+    })
+      .sort({ action: 1 })
+      .exec();
+    expect(audits).toHaveLength(4);
+    const viewAudit = audits.find(
+      (entry) =>
+        entry.action === "admin.appointment_viewed" &&
+        entry.entityId.toString() === third._id.toString(),
+    );
+    expect(viewAudit).toBeDefined();
+    expect(viewAudit?.actorId?.toString()).toBe(adminId);
+    expect(viewAudit?.actorRole).toBe("admin");
+    expect(viewAudit?.entityType).toBe("Appointment");
+    expect(viewAudit?.redactedSummary).not.toContain(reason);
+    expect(JSON.stringify(audits)).not.toContain(reason);
   });
 });

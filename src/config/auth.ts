@@ -25,6 +25,15 @@ const DEFAULT_DEVELOPMENT_ORIGINS = [
   "http://localhost:5173",
 ] as const;
 
+// Hosting dashboards often store untouched optional variables as empty strings.
+// Treat blank values the same as an unset variable so deployment templates do
+// not fail validation or create an unintended cookie domain.
+const optionalTrimmedString = z.preprocess(
+  (value) =>
+    typeof value === "string" && value.trim().length === 0 ? undefined : value,
+  z.string().trim().optional(),
+);
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(NODE_ENVS).default("development"),
@@ -36,11 +45,11 @@ const envSchema = z
       .string()
       .trim()
       .min(32, "AUTH_COOKIE_SECRET must contain at least 32 characters"),
-    CORS_ORIGINS: z.string().trim().optional(),
-    AUTH_COOKIE_DOMAIN: z.string().trim().optional(),
-    GOOGLE_OAUTH_CLIENT_ID: z.string().trim().optional(),
-    GOOGLE_OAUTH_CLIENT_SECRET: z.string().trim().optional(),
-    GOOGLE_OAUTH_REDIRECT_URI: z.string().trim().optional(),
+    CORS_ORIGINS: optionalTrimmedString,
+    AUTH_COOKIE_DOMAIN: optionalTrimmedString,
+    GOOGLE_OAUTH_CLIENT_ID: optionalTrimmedString,
+    GOOGLE_OAUTH_CLIENT_SECRET: optionalTrimmedString,
+    GOOGLE_OAUTH_REDIRECT_URI: optionalTrimmedString,
   })
   .superRefine((value, context) => {
     if (
@@ -93,7 +102,8 @@ const envSchema = z
       });
     }
 
-    if (value.GOOGLE_OAUTH_REDIRECT_URI) {      let parsed: URL | undefined;
+    if (value.GOOGLE_OAUTH_REDIRECT_URI) {
+      let parsed: URL | undefined;
       try {
         parsed = new URL(value.GOOGLE_OAUTH_REDIRECT_URI);
       } catch {

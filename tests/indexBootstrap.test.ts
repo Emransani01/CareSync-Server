@@ -5,12 +5,18 @@ import { MongoMemoryReplSet } from "mongodb-memory-server";
 import mongoose, { Types } from "mongoose";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { connectDatabase, disconnectDatabase } from "../src/config/database.js";
+import {
+  connectDatabase,
+  disconnectDatabase,
+  getDatabaseTopology,
+} from "../src/config/database.js";
+import { getHealthReadiness } from "../src/health/readiness.js";
 import {
   applyIndexBootstrap,
   planIndexBootstrap,
 } from "../src/indexes/indexBootstrap.js";
 import { INDEX_BOOTSTRAP_MODELS } from "../src/indexes/indexCatalog.js";
+import { resetIndexReadinessCache } from "../src/indexes/indexReadiness.js";
 import { Appointment } from "../src/models/Appointment.model.js";
 import { Department } from "../src/models/Department.model.js";
 import { IdempotencyRecord } from "../src/models/IdempotencyRecord.model.js";
@@ -130,7 +136,7 @@ describe("index catalog", () => {
       })),
     );
 
-    expect(indexes).toHaveLength(82);
+    expect(indexes).toHaveLength(83);
     expect(indexes.filter((index) => index.unique)).toHaveLength(25);
     expect(indexes.every((index) => typeof index.name === "string" && index.name.length > 0)).toBe(
       true,
@@ -163,9 +169,9 @@ describe("index bootstrap planning", () => {
 
     expect(plan.totals).toEqual({
       models: 24,
-      declaredIndexes: 82,
+      declaredIndexes: 83,
       present: 0,
-      missing: 82,
+      missing: 83,
       conflicts: 0,
       duplicateBlockers: 0,
       retainedExisting: 0,
@@ -204,11 +210,11 @@ describe("index bootstrap apply", () => {
 
     const firstApply = await applyIndexBootstrap();
     expect(firstApply.status).toBe("applied");
-    expect(firstApply.created).toHaveLength(82);
+    expect(firstApply.created).toHaveLength(83);
     expect(firstApply.plan.totals).toEqual({
       models: 24,
-      declaredIndexes: 82,
-      present: 82,
+      declaredIndexes: 83,
+      present: 83,
       missing: 0,
       conflicts: 0,
       duplicateBlockers: 0,
@@ -565,6 +571,44 @@ describe("index bootstrap apply", () => {
       ["_id_", "legacy_users_email_idx"].sort(),
     );
   }, 30_000);
+});
+
+describe("health readiness integration", () => {
+  it("detects replica-set topology and gates readiness on read-only index verification", async () => {
+    expect(await getDatabaseTopology()).toEqual({
+      topology: "replica_set",
+      writablePrimary: true,
+    });
+
+    resetIndexReadinessCache();
+    const before = await getHealthReadiness();
+    expect(before).toMatchObject({
+      database: "connected",
+      topology: { topology: "replica_set", writablePrimary: true },
+      indexes: { status: "missing", missing: 83 },
+      ready: false,
+    });
+
+    const applied = await applyIndexBootstrap();
+    expect(applied.status).toBe("applied");
+    expect(applied.created).toHaveLength(83);
+
+    resetIndexReadinessCache();
+    const after = await getHealthReadiness();
+    expect(after).toMatchObject({
+      database: "connected",
+      topology: { topology: "replica_set", writablePrimary: true },
+      indexes: {
+        status: "ready",
+        declaredIndexes: 83,
+        present: 83,
+        missing: 0,
+        conflicts: 0,
+        duplicateBlockers: 0,
+      },
+      ready: true,
+    });
+  }, 60_000);
 });
 
 describe("index bootstrap CLI arguments", () => {

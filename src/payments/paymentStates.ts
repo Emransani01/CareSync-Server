@@ -26,3 +26,28 @@ export function toSettlementStatus(
 ): PaymentSettlementStatus {
   return isPaidPaymentStatus(status) ? "paid" : "unpaid";
 }
+
+/**
+ * Returns the captured amount that has not yet been refunded. Non-settled
+ * payments (pending, failed, cancelled) never contribute to this balance.
+ */
+export function getOutstandingCapturedAmountPoisha(payment: {
+  status: PaymentStatus;
+  amountPoisha: number;
+  refundedAmountPoisha?: number;
+}): number {
+  if (!isPaidPaymentStatus(payment.status) || payment.status === "refunded") {
+    return 0;
+  }
+  const refunded = Math.max(0, payment.refundedAmountPoisha ?? 0);
+  return Math.max(0, payment.amountPoisha - refunded);
+}
+
+/** True when cancelling would leave captured patient money unrefunded. */
+export function hasOutstandingCapturedBalance(payment: {
+  status: PaymentStatus;
+  amountPoisha: number;
+  refundedAmountPoisha?: number;
+}): boolean {
+  return getOutstandingCapturedAmountPoisha(payment) > 0;
+}

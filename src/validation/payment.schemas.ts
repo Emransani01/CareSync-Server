@@ -67,3 +67,27 @@ export const adminTransactionListQuerySchema = z
 export type AdminTransactionListQuery = z.infer<
   typeof adminTransactionListQuerySchema
 >;
+
+const patientPaymentLimitSchema = z
+  .string()
+  .trim()
+  .regex(/^\d+$/, "limit must be a positive integer.")
+  .default("10")
+  .transform((value) => Number(value))
+  .pipe(z.number().int().min(1).max(100));
+
+/**
+ * Patient-owned payment history query. Identity is always derived from the
+ * authenticated patient, so a `patientId` query parameter is rejected by the
+ * strict schema rather than trusted.
+ */
+export const patientPaymentListQuerySchema = z
+  .object({
+    page: transactionPageSchema,
+    limit: patientPaymentLimitSchema,
+  })
+  .strict();
+
+export type PatientPaymentListQuery = z.infer<
+  typeof patientPaymentListQuerySchema
+>;

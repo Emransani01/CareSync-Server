@@ -182,9 +182,16 @@ export function createMongoosePaymentRepository(): PaymentRepository {
 
     async listPayments(query: PaymentListQuery): Promise<PaymentListResult> {
       const filter: {
+        patientId?: Types.ObjectId;
         status?: PaymentStatus;
         createdAt?: { $gte?: Date; $lt?: Date };
       } = {};
+      if (query.patientId !== undefined) {
+        if (!isObjectIdHex(query.patientId)) {
+          return { items: [], totalItems: 0 };
+        }
+        filter.patientId = toObjectId(query.patientId);
+      }
       if (query.status !== undefined) {
         filter.status = query.status;
       }

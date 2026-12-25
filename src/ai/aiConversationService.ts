@@ -250,6 +250,40 @@ export class AIConversationService {
   }
 
   /**
+   * Permanently deletes one conversation owned by the authenticated patient.
+   * Missing and non-owned identifiers return the same 404. The audit entry is
+   * metadata-only and never contains patient message content.
+   */
+  async deleteMyConversation(
+    patientId: string,
+    rawConversationId: unknown,
+  ): Promise<{ conversationId: string; deleted: true }> {
+    const conversationId = parseWithZod(
+      aiConversationIdParamSchema,
+      rawConversationId,
+    ).toLowerCase();
+    const result = await this.repository.deleteConversation({
+      conversationId,
+      userId: patientId,
+      now: this.now(),
+      audit: {
+        actorType: "user",
+        actorId: patientId,
+        actorRole: "patient",
+        action: "ai.conversation_deleted",
+        entityType: "AIConversation",
+        redactedSummary: buildAuditSummary("AI conversation deleted", {
+          deletedBy: "patient",
+        }),
+      },
+    });
+    if (result.status === "not-found") {
+      throw aiConversationNotFound();
+    }
+    return { conversationId, deleted: true };
+  }
+
+  /**
    * Grounds triage in the real directory: matches a specialty hint, resolves
    * an actual department, and lists verified available specialists. Failures
    * degrade gracefully and never break the assistant reply.

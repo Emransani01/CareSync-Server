@@ -208,6 +208,8 @@ export type ExpireHoldResult =
 export interface ListAppointmentsQuery {
   patientId?: string;
   operatorId?: string;
+  clinicId?: string;
+  departmentId?: string;
   statuses?: readonly AppointmentStatus[];
   startsAtFrom?: Date;
   startsAtTo?: Date;

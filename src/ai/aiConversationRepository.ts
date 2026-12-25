@@ -75,6 +75,17 @@ export type AppendAIExchangeResult =
   | { status: "not-found" }
   | { status: "limit-reached"; conversation: AIConversationRecord };
 
+export interface DeleteAIConversationCommand {
+  conversationId: string;
+  userId: string;
+  now: Date;
+  audit: PendingAIAudit;
+}
+
+export type DeleteAIConversationResult =
+  | { status: "deleted" }
+  | { status: "not-found" };
+
 export interface ListAIConversationsQuery {
   userId: string;
   skip: number;
@@ -99,4 +110,11 @@ export interface AIConversationRepository {
   appendExchange(
     command: AppendAIExchangeCommand,
   ): Promise<AppendAIExchangeResult>;
+  /**
+   * Permanently removes an owner's conversation and all embedded messages.
+   * Missing and non-owned ids both return `not-found` without side effects.
+   */
+  deleteConversation(
+    command: DeleteAIConversationCommand,
+  ): Promise<DeleteAIConversationResult>;
 }

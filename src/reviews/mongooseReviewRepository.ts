@@ -159,7 +159,15 @@ async function summarize(
   };
 }
 
-export function createMongooseReviewRepository(): ReviewRepository {
+export interface MongooseReviewRepositoryOptions {
+  /** Clock used for public directory approval-expiry visibility. */
+  now?: () => Date;
+}
+
+export function createMongooseReviewRepository(
+  options: MongooseReviewRepositoryOptions = {},
+): ReviewRepository {
+  const now = options.now ?? (() => new Date());
   return {
     async findReviewById(reviewId) {
       if (!isObjectIdHex(reviewId)) {
@@ -405,6 +413,33 @@ export function createMongooseReviewRepository(): ReviewRepository {
     async listTopRatedOperators(
       query: TopRatedOperatorQuery,
     ): Promise<PaginatedTopRatedOperators> {
+      const at = now();
+      const profileVisibilityMatch: Record<string, unknown> = {
+        verificationStatus: "verified",
+        $or: [
+          { directoryRecordType: { $ne: "real" } },
+          {
+            directoryRecordType: "real",
+            directoryReviewStatus: "approved",
+            directoryApprovalExpiresAt: { $gt: at },
+          },
+        ],
+      };
+      const profileMatch: Record<string, unknown> = query.departmentId
+        ? {
+            $and: [
+              profileVisibilityMatch,
+              {
+                $or: [
+                  { departmentId: toObjectId(query.departmentId) },
+                  {
+                    specialtyDepartmentIds: toObjectId(query.departmentId),
+                  },
+                ],
+              },
+            ],
+          }
+        : profileVisibilityMatch;
       const rows = await Review.aggregate<{
         items: Array<{
           _id: Types.ObjectId;
@@ -448,16 +483,11 @@ export function createMongooseReviewRepository(): ReviewRepository {
             as: "operatorProfile",
           },
         },
-        { $match: { "operatorProfile.verificationStatus": "verified" } },
-        ...(query.departmentId
-          ? [
-              {
-                $match: {
-                  "operatorProfile.departmentId": toObjectId(query.departmentId),
-                },
-              },
-            ]
-          : []),
+        {
+          $match: {
+            operatorProfile: { $elemMatch: profileMatch },
+          },
+        },
         { $sort: { averageRating: -1, reviewCount: -1, _id: 1 } },
         {
           $facet: {

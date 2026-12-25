@@ -10,6 +10,15 @@ export const DEFAULT_STRIPE_SUCCESS_URL =
 export const DEFAULT_STRIPE_CANCEL_URL =
   "http://localhost:3000/payments/cancel";
 
+// Hosting dashboards often store untouched optional variables as empty strings.
+// An empty optional value must behave like an unset variable rather than
+// failing the key-prefix check or bypassing the default return URLs.
+const optionalTrimmedString = z.preprocess(
+  (value) =>
+    typeof value === "string" && value.trim().length === 0 ? undefined : value,
+  z.string().trim().optional(),
+);
+
 const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
@@ -25,9 +34,9 @@ const envSchema = z.object({
     .string()
     .trim()
     .min(1, "STRIPE_WEBHOOK_SECRET is required"),
-  STRIPE_PUBLISHABLE_KEY: z.string().trim().optional(),
-  STRIPE_CHECKOUT_SUCCESS_URL: z.string().trim().optional(),
-  STRIPE_CHECKOUT_CANCEL_URL: z.string().trim().optional(),
+  STRIPE_PUBLISHABLE_KEY: optionalTrimmedString,
+  STRIPE_CHECKOUT_SUCCESS_URL: optionalTrimmedString,
+  STRIPE_CHECKOUT_CANCEL_URL: optionalTrimmedString,
 });
 
 export type StripeConfig = Readonly<{

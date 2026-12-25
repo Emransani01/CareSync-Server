@@ -199,6 +199,12 @@ function buildAppointmentFilter(
   if (query.operatorId) {
     filter.operatorId = toObjectId(query.operatorId);
   }
+  if (query.clinicId) {
+    filter.clinicId = toObjectId(query.clinicId);
+  }
+  if (query.departmentId) {
+    filter.departmentId = toObjectId(query.departmentId);
+  }
   if (query.statuses && query.statuses.length > 0) {
     filter.status = { $in: [...query.statuses] };
   }

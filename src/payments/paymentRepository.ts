@@ -108,6 +108,8 @@ export type CollectPayAtClinicResult =
   | { status: "other-payment-exists"; payment: PaymentRecord };
 
 export interface PaymentListQuery {
+  /** When supplied, restricts results to payments owned by this patient. */
+  patientId?: string;
   status?: PaymentStatus;
   createdFrom?: Date;
   createdToExclusive?: Date;

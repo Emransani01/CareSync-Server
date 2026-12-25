@@ -265,7 +265,17 @@ export class InMemoryReviewRepository implements ReviewRepository {
         entry.userId === operatorId && entry.verificationStatus === "verified",
     );
     if (!profile) return false;
-    return departmentId === undefined || profile.departmentId === departmentId;
+    const directoryVisible =
+      profile.directoryRecordType !== "real" ||
+      (profile.directoryReviewStatus === "approved" &&
+        profile.directoryApprovalExpiresAt !== undefined &&
+        profile.directoryApprovalExpiresAt.getTime() > this.now().getTime());
+    if (!directoryVisible) return false;
+    return (
+      departmentId === undefined ||
+      profile.departmentId === departmentId ||
+      profile.specialtyDepartmentIds.includes(departmentId)
+    );
   }
 
   async listTopRatedOperators(

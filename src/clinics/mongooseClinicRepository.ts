@@ -44,6 +44,7 @@ function toClinicRecord(document: ClinicDocument): ClinicRecord {
       : {}),
     address: document.address,
     city: document.city,
+    ...(document.upazila !== undefined ? { upazila: document.upazila } : {}),
     ...(document.division !== undefined
       ? { division: document.division }
       : {}),
@@ -152,6 +153,7 @@ export function createMongooseClinicRepository(): ClinicRepository {
                 : {}),
               address: command.address,
               city: command.city,
+              ...(command.upazila !== undefined ? { upazila: command.upazila } : {}),
               ...(command.division !== undefined
                 ? { division: command.division }
                 : {}),

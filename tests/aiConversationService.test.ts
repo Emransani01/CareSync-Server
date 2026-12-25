@@ -526,4 +526,76 @@ describe("AIConversationService orchestration and safety", () => {  it("persists
     expect(target.messages).toHaveLength(499);
     expect(repository.audits.filter((entry) => entry.action === "ai.messages_exchanged")).toHaveLength(0);
   });
+
+  it("deletes only owned conversations, hides non-owned ids, and audits without message content", async () => {
+    const provider = new RecordingProvider();
+    const { service, repository } = makeService({ provider });
+    const conversation = await service.createConversation(PATIENT_ID, {
+      title: "Synthetic private history",
+    });
+    await service.sendMessage(PATIENT_ID, conversation.id, {
+      content: "Synthetic sensitive symptom detail",
+    });
+    const auditCountBeforeDelete = repository.audits.length;
+
+    await expectAppError(
+      service.deleteMyConversation(OTHER_PATIENT_ID, conversation.id),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+    await expectAppError(
+      service.deleteMyConversation(PATIENT_ID, "not-an-object-id"),
+      400,
+      "VALIDATION_ERROR",
+    );
+    expect(repository.conversations).toHaveLength(1);
+    expect(repository.audits).toHaveLength(auditCountBeforeDelete);
+
+    const deleted = await service.deleteMyConversation(
+      PATIENT_ID,
+      conversation.id.toUpperCase(),
+    );
+    expect(deleted).toEqual({ conversationId: conversation.id, deleted: true });
+    expect(repository.conversations).toHaveLength(0);
+    await expectAppError(
+      service.getMyConversation(PATIENT_ID, conversation.id),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+    await expectAppError(
+      service.sendMessage(PATIENT_ID, conversation.id, { content: "Hello" }),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+    const listed = await service.listMyConversations(PATIENT_ID, {
+      page: "1",
+      limit: "10",
+    });
+    expect(listed.items).toEqual([]);
+
+    const deleteAudits = repository.audits.filter(
+      (entry) => entry.action === "ai.conversation_deleted",
+    );
+    expect(deleteAudits).toHaveLength(1);
+    expect(deleteAudits[0]).toMatchObject({
+      actorType: "user",
+      actorId: PATIENT_ID,
+      actorRole: "patient",
+      entityType: "AIConversation",
+      entityId: conversation.id,
+    });
+    const auditText = JSON.stringify(repository.audits);
+    expect(auditText).not.toContain("Synthetic sensitive symptom detail");
+    expect(auditText).not.toContain("Synthetic private history");
+
+    // A second delete is indistinguishable from a missing conversation and
+    // appends no further audit entry.
+    const auditsAfterDelete = repository.audits.length;
+    await expectAppError(
+      service.deleteMyConversation(PATIENT_ID, conversation.id),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+    expect(repository.audits).toHaveLength(auditsAfterDelete);
+  });
 });

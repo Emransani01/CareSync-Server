@@ -209,25 +209,6 @@ function isFreshSourceDate(checkedAt: Date, now: Date): boolean {
   );
 }
 
-function hasAcceptedProfileSource(
-  sources: OperatorProfileProvenanceEntry[],
-  field: ProfileProvenanceField,
-  claimKey: string,
-  now: Date,
-): boolean {
-  const matching = sources.filter(
-    (source) => source.field === field && source.claimKey === claimKey,
-  );
-  return (
-    !matching.some((source) => source.reviewStatus === "conflict") &&
-    matching.some(
-      (source) =>
-        source.reviewStatus === "accepted" &&
-        isFreshSourceDate(source.checkedAt, now),
-    )
-  );
-}
-
 const profileProvenanceReviewSchema = new Schema<OperatorProfileProvenanceReviewEntry>(
   {
     decision: {

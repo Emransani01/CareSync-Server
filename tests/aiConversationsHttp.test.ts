@@ -273,6 +273,118 @@ describe("AI conversation HTTP endpoints", () => {
     expect(JSON.stringify(context.aiRepository.audits)).not.toContain("fever");
   });
 
+  it("deletes owned conversations end-to-end with owner scoping, audit logging, and non-enumeration", async () => {
+    const context = await startTestApp();
+    const patient = await context.seedUser("patient");
+    const otherPatient = await context.seedUser("patient");
+    const operator = await context.seedUser("operator");
+    const admin = await context.seedUser("admin");
+
+    const created = dataOf<{ conversation: { id: string } }>(
+      await request(context.baseUrl, "POST", "/api/v1/ai/conversations", {
+        token: patient.token,
+        body: { title: "Synthetic deletion target" },
+      }),
+    ).conversation;
+    const sent = await request(
+      context.baseUrl,
+      "POST",
+      `/api/v1/ai/conversations/${created.id}/messages`,
+      {
+        token: patient.token,
+        body: { content: "Synthetic private symptom for deletion" },
+      },
+    );
+    expect(sent.status).toBe(201);
+
+    const target = `/api/v1/ai/conversations/${created.id}`;
+    expectError(
+      await request(context.baseUrl, "DELETE", target),
+      401,
+      "AUTH_REQUIRED",
+    );
+    expectError(
+      await request(context.baseUrl, "DELETE", target, { token: otherPatient.token }),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+    expectError(
+      await request(context.baseUrl, "DELETE", target, { token: operator.token }),
+      403,
+      "AUTH_FORBIDDEN",
+    );
+    expectError(
+      await request(context.baseUrl, "DELETE", target, { token: admin.token }),
+      403,
+      "AUTH_FORBIDDEN",
+    );
+    expectError(
+      await request(
+        context.baseUrl,
+        "DELETE",
+        "/api/v1/ai/conversations/not-an-object-id",
+        { token: patient.token },
+      ),
+      400,
+      "VALIDATION_ERROR",
+    );
+    expect(context.aiRepository.conversations).toHaveLength(1);
+
+    const deleted = await request(context.baseUrl, "DELETE", target, {
+      token: patient.token,
+    });
+    expect(deleted.status).toBe(200);
+    expect(dataOf(deleted)).toEqual({
+      conversationId: created.id,
+      deleted: true,
+    });
+    expect(context.aiRepository.conversations).toHaveLength(0);
+
+    expectError(
+      await request(context.baseUrl, "GET", target, { token: patient.token }),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+    expectError(
+      await request(
+        context.baseUrl,
+        "POST",
+        `/api/v1/ai/conversations/${created.id}/messages`,
+        { token: patient.token, body: { content: "Hello again" } },
+      ),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+    expectError(
+      await request(context.baseUrl, "DELETE", target, { token: patient.token }),
+      404,
+      "RESOURCE_NOT_FOUND",
+    );
+    const listed = await request(
+      context.baseUrl,
+      "GET",
+      "/api/v1/ai/conversations",
+      { token: patient.token },
+    );
+    expect(listed.status).toBe(200);
+    expect(
+      dataOf<{ items: unknown[]; pagination: { totalItems: number } }>(listed),
+    ).toMatchObject({ items: [], pagination: { totalItems: 0 } });
+
+    const deleteAudits = context.aiRepository.audits.filter(
+      (entry) => entry.action === "ai.conversation_deleted",
+    );
+    expect(deleteAudits).toHaveLength(1);
+    expect(deleteAudits[0]).toMatchObject({
+      actorId: patient.id,
+      actorRole: "patient",
+      entityId: created.id,
+    });
+    const auditText = JSON.stringify(context.aiRepository.audits);
+    expect(auditText).not.toContain("Synthetic private symptom for deletion");
+    expect(auditText).not.toContain("Synthetic deletion target");
+  });
+
   it("rejects external providers until privacy approval and enforces AI rate limits", async () => {
     let providerCalls = 0;
     const provider: AIProvider = {
