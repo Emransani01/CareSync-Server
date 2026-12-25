@@ -3,16 +3,29 @@
 # Secrets are never committed: every sensitive variable uses `sync: false` and
 # must be entered in the Render dashboard (or a secret group) before deploy.
 # The Client (Vercel) origin must be present in CORS_ORIGINS.
+#
+# Optional settings (add in the Render dashboard only when needed):
+#   AUTH_COOKIE_DOMAIN       leave unset for the Vercel same-origin proxy topology
+#   STRIPE_MODE              defaults to "test"; live mode must be explicit
+#   STRIPE_PUBLISHABLE_KEY   not required by the current client
+#   AI_BASE_URL              defaults to https://api.openai.com/v1
+#   AI_REQUEST_TIMEOUT_MS    defaults to 30000
+#   IMGBB_UPLOAD_URL         defaults to https://api.imgbb.com/1/upload
+#   STALE_HOLD_*             scheduler disabled by default; see runbook
 services:
   - type: web
     name: caresync-server
     runtime: node
     plan: free
     region: singapore
-    buildCommand: npm ci && npm run build
+    # `NODE_ENV=production` makes npm omit devDependencies by default, but the
+    # TypeScript build needs them. Install dev dependencies explicitly.
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/v1/health
     envVars:
+      - key: NODE_VERSION
+        value: "24"
       - key: NODE_ENV
         value: production
       # Render terminates TLS in front of the service.
@@ -28,8 +41,6 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
-      - key: AUTH_COOKIE_DOMAIN
-        sync: false
       - key: GOOGLE_OAUTH_CLIENT_ID
         sync: false
       - key: GOOGLE_OAUTH_CLIENT_SECRET
@@ -40,8 +51,6 @@ services:
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
         sync: false
-      - key: STRIPE_PUBLISHABLE_KEY
-        sync: false
       - key: STRIPE_CHECKOUT_SUCCESS_URL
         sync: false
       - key: STRIPE_CHECKOUT_CANCEL_URL
@@ -50,11 +59,5 @@ services:
         sync: false
       - key: AI_MODEL
         sync: false
-      - key: AI_BASE_URL
-        sync: false
-      - key: AI_REQUEST_TIMEOUT_MS
-        sync: false
       - key: IMGBB_API_KEY
-        sync: false
-      - key: IMGBB_UPLOAD_URL
         sync: false

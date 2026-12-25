@@ -13,6 +13,7 @@
 - Production index changes are a reviewed operations step executed before deploying the matching application build.
 - The bootstrap helper **only creates missing schema-declared indexes**. It never calls `syncIndexes`, `dropIndex`, `dropIndexes`, or `dropDatabase`, and never modifies/rebuilds an existing index.
 - Missing declared indexes are a deployment blocker: run `indexes:verify` after applying and before sending traffic.
+- `GET /api/v1/health` is a read-only, cached readiness probe. It returns `200` only when MongoDB is connected, `hello` reports a writable replica-set primary, and the cached `planIndexBootstrap()` result is `ready` (no missing, conflicting, or blocked declared indexes). Otherwise it returns `503` with safe `database`, `topology`, and numeric-only index fields. The probe lazily imports the index catalog; application startup never eagerly imports it and never creates indexes. Use the health endpoint as the post-apply/post-deploy gate alongside `indexes:verify`.
 
 ## 2. Commands
 
@@ -50,7 +51,7 @@ The CLI prints only model/collection/index names, statuses, duplicate counts, an
 3. **Conflict** — an existing index has the same name with a different definition, or an existing index uses the same key pattern under another name/definition. No index is modified or dropped.
 4. **Retained non-declared indexes** — existing indexes not declared in the current schemas are reported as retained and left untouched.
 
-Current schema inventory: **24 models, 82 declared indexes** (25 unique, including the partial/sparse unique indexes such as `uniq_operator_profiles_bmdc_registration_number`; 1 TTL index on `refresh_sessions.expiresAt`). Phase 5 added two non-unique `operator_profiles` indexes for real-directory visibility and additional-specialty filtering. The P3-T4 inventory is recorded in `PROJECT_NOTEBOOK.md` Section 16 and the P3-T1 additions in Section 17; the current catalog can be reproduced with `npm run indexes:plan`.
+Current schema inventory: **24 models, 83 declared indexes** (25 unique, including the partial/sparse unique indexes such as `uniq_operator_profiles_bmdc_registration_number`; 1 TTL index on `refresh_sessions.expiresAt`). Phase 5 added two non-unique `operator_profiles` indexes for real-directory visibility and additional-specialty filtering. The clinic structured-location phase added `idx_clinics_district_status` to support district-only discovery. The P3-T4 inventory is recorded in `PROJECT_NOTEBOOK.md` Section 16 and the P3-T1 additions in Section 17; the current catalog can be reproduced with `npm run indexes:plan`.
 
 ### Structured clinic location (division/district)
 

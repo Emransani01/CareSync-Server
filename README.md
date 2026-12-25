@@ -1,587 +1,344 @@
 # CareSync Server
 
-REST API server for **CareSync — Next-Gen Telehealth & Specialist Care Booking Platform**.
+**CareSync — Next-Gen Telehealth & Specialist Care Booking Platform — REST API.**
 
-The server is an Express 5 + TypeScript API backed by MongoDB/Mongoose. It implements authentication and session security (including Google OAuth), public discovery, operator self-service and scheduling, appointment booking with persisted attendance and consultation progress, clinical records and symptom logs, digital prescriptions, consultation notes with downloadable files, Stripe Test Mode payments (with an explicit Paid/Unpaid settlement projection) and refunds, reviews and ratings, favorites, notifications, support tickets, private medical-document metadata with a mock storage provider, private operator verification documents with admin review, profile management with server-side ImgBB image uploads, a real LLM-backed AI health assistant with grounded department/specialist recommendations, operator analytics, admin global analytics and transaction audit, admin account/operator/audit management, synthetic seeding, and one-time admin bootstrap.
+This repository contains the CareSync Express/MongoDB backend used by the companion Next.js client in `../client`. It provides authentication and role-based access, doctor discovery, scheduling, appointment booking with collision protection, Stripe payments and refunds, reviews, favorites, support tickets, notifications, private medical documents, admin/operator/patient workflows, analytics aggregations, ImgBB profile uploads, and the CareSync AI health assistant.
 
-> **Current integration status:** the companion Next.js client currently renders a public homepage with demo data and does not call these APIs yet. Google OAuth and AI replies require real Google/AI credentials in `server/.env`; private medical and verification document storage uses MongoDB GridFS outside tests (in-memory mock in tests); and ImgBB uploads require a locally configured API key. No live production deployment has been verified.
+## Repository Information
+
+| Repository | URL |
+| --- | --- |
+| Server (this repository) | <https://github.com/Emransani01/CareSync-Server> |
+| Client (companion app) | <https://github.com/Emransani01/CareSync-Client> |
+
+> **Deployment status:** The assignment brief lists `https://caresync-health.vercel.app` as the client live URL. This repository does **not** assume that deployment is current or verified, and no production API URL is stored in source. Treat the live URL and credentials as **NEEDS VERIFICATION** until the manual smoke-test checklist passes. Deployment, database bootstrap, and live credentials must be verified separately before submission.
 
 ---
 
 ## Main Features
 
-- **Authentication and security** — patient/operator registration, login, Argon2id password hashing, HS256 access tokens, rotating refresh sessions with reuse detection, `HttpOnly` refresh cookie, double-submit CSRF + trusted-origin checks, Helmet, allowlisted credentialed CORS, auth rate limiting, and RBAC/ownership middleware.
-- **Google OAuth** — Authorization Code + PKCE flow with signed state cookies, real Google token/userinfo exchange, safe account linking (no auto-link by email), consent-denial handling, and session issuance through the existing auth service.
-- **Public discovery** — verified operators, verified clinics, departments, public slots, public reviews/ratings, top-rated operators, and featured operators.
-- **Operator self-service** — profile read/update for personal fields (name, phone, avatar URL, bio) and professional fields, multi-clinic associations (maximum 50), and a verified-only public profile projection.
-- **Profile management and image uploads** — authenticated users can update their own name, phone, bio, and avatar URL (`PATCH /auth/me`); profile images are uploaded server-side to ImgBB with a server-only API key, validated by MIME/size/magic bytes, and persisted as the avatar URL.
-- **Scheduling** — operator availability rules and slot management (create, reschedule, edit mode/clinic/fee, safe removal), plus public slot listing/detail.
-- **Appointments** — patient booking, list, detail, cancel, and reschedule; operator queue, start, complete, pay-at-clinic collection, and cancel.
-- **Attendance and consultation progress** — persisted operator-marked attendance (`not_marked`/`present`/`absent`) independent of the appointment status, plus the existing `pending → confirmed → in_progress → completed` lifecycle with cancellation and payment states preserved.
-- **Clinical records and symptom logs** — patient medical history and symptom logs tied to the patient and optionally to an appointment, authored by the patient or an operator with a treatment relationship.
-- **Digital prescriptions** — operator-issued prescriptions tied to a consultation, with medication entries, diagnosis, advice, follow-up date, and patient/operator retrieval.
-- **Consultation notes** — one updatable note per appointment with patient/operator retrieval and audited plain-text downloads.
-- **Payments and refunds** — Stripe Test Mode Checkout sessions and signed webhooks, pay-at-clinic records, admin refund creation/listing, and idempotency support. Payment DTOs expose the persisted lifecycle status plus an explicit `settlementStatus` (`paid`/`unpaid`), `transactionId`, and `bookingReference`. All monetary values use BDT integer poisha.
-- **Reviews and ratings** — patient reviews, admin moderation, public operator/clinic reviews and rating summaries, and top-rated/featured operator lists.
-- **Favorites, notifications, and support tickets** — patient/operator support conversations, in-app notifications, and favorites.
-- **Private medical documents** — metadata and base64 upload/download API backed by durable MongoDB GridFS private storage outside tests (in-memory mock in tests; maximum upload size 2 MB; no public URLs).
-- **Private verification documents** — operator-owned credential uploads (2 MB maximum) with durable MongoDB metadata, private storage references, admin-only audited inspection/download, and linkage to operator verification decisions. Documents are never exposed publicly.
-- **AI health assistant** — real LLM-backed conversation API (OpenAI-compatible Chat Completions protocol, configured by environment) with the preserved safety layer: emergency guidance, mandatory disclaimer, diagnosis/prescription refusal, unsafe-output blocking, per-user rate limits, bounded history, and privacy approval. Triage replies recommend a matching department and verified available specialists from the live database.
-- **Operator analytics** — operator-scoped analytics endpoint with a compatibility alias. MongoDB aggregation pipelines explicitly use `$match`, `$group`, and `$project` to report collections/refunds (total revenue), monthly booking and completed appointment volume, and the average approved patient rating for the operator's completed appointments.
-- **Admin analytics and transaction audit** — admin-only platform-wide overview (revenue, users, active appointments, top departments) and a paginated, filterable platform-wide payment transaction listing with transaction ID and booking reference.
-- **Admin tools** — operator verification/suspension/reactivation (including private verification-document inspection), account suspension/reactivation/role changes/session revocation, review moderation, support-ticket management, refund management, and audit log listing/corrections.
-- **Synthetic seed and admin bootstrap CLIs** — fail-closed manual CLIs for local development/testing only; never run automatically at startup.
-- **Centralized validation and errors** — Zod request schemas, safe `{ success, data }` / `{ success: false, error }` envelopes, redacting logger, and Mongoose error mapping.
+- **Authentication and RBAC:** Argon2id password hashing; short-lived HS256 JWT access tokens with issuer/audience/role validation; rotating refresh sessions with reuse-family revocation; HttpOnly refresh cookie; readable CSRF cookie plus `X-CSRF-Token` double-submit validation; trusted-origin checks; Google OAuth with PKCE/state.
+- **Discovery:** compound doctor filtering (department, fee range, location/city, search), sorting, and server-side pagination using MongoDB aggregation (`$facet`, `$skip`, `$limit`), plus clinics, departments, and locations.
+- **Scheduling and appointments:** operator availability rules and slots; public slot discovery; patient booking, hold/confirmation, cancellation, and reschedule; transaction-backed collision/double-booking prevention and idempotency; operator queue and appointment progress.
+- **Payments:** Stripe Checkout (Test Mode supported), signed raw-body webhook handling, persisted transaction ID/booking reference/timestamp, paid/unpaid settlement projection, admin refunds, payment audit, and reconciliation/recovery.
+- **Analytics:** operator earnings/appointment/rating analytics and admin platform analytics using MongoDB aggregation pipelines (`$match`, `$group`, `$project`).
+- **Clinical and private data:** private medical/verification documents in MongoDB GridFS with audited admin access and `nosniff`; role-scoped clinical records, prescriptions, and consultation notes.
+- **CareSync AI:** patient-authenticated private conversations through an OpenAI-compatible provider, fail-closed configuration, safety disclaimers, grounded department/specialist recommendations, and owner-scoped permanent conversation deletion (`DELETE /api/v1/ai/conversations/:conversationId`, transactional with a metadata-only audit entry and non-enumerating 404s).
+- **Uploads:** validated profile-image upload through ImgBB; validation covers canonical base64, size limits, MIME type, and magic bytes.
+- **Operations:** admin accounts, operator verification and document review, clinics, departments, reviews, support tickets, notifications, favorites, audit logs, read-only admin appointment oversight (`GET /api/v1/admin/appointments` and `GET /api/v1/admin/appointments/:appointmentId`, metadata-only audit entries, strict filters), rate limits, optional in-process stale-hold scheduler, readiness health probe, Helmet, and allowlisted credentialed CORS.
+
+Stripe is the implemented payment gateway; SSLCommerz is permitted by the brief as an alternative but is not implemented. Optional client features (theme toggle, PDF invoice, wishlist UI) are not implemented.
 
 ---
 
 ## Technology Stack
 
-- **Runtime:** Node.js `>=24` (ESM, `"type": "module"`, `NodeNext` module resolution)
-- **Framework:** Express 5
-- **Language:** TypeScript 5.9 (strict)
-- **Validation:** Zod 4 (environment, request, and query validation)
-- **Database:** MongoDB via Mongoose 9; `mongodb-memory-server` for isolated integration tests
-- **Configuration:** `dotenv`
-- **Security:** `argon2` (Argon2id), `jsonwebtoken` (HS256 JWT), `helmet`, `cors`, `express-rate-limit`, `cookie-parser`
-- **Payments:** `stripe` SDK (Test Mode)
-- **Testing:** Vitest 5 (unit, HTTP, and isolated Mongoose integration tests)
-- **Quality:** ESLint 9 + typescript-eslint, `tsc --noEmit`, `tsx` for development/CLIs
+- Node.js `>=24`, TypeScript, Express 5
+- MongoDB with Mongoose 9
+- Argon2id, `jsonwebtoken`, `cookie-parser`, Zod 4
+- Stripe Node SDK
+- Helmet, `express-rate-limit`, `cors`
+- Vitest 5, ESLint 9
+- TypeScript build output in `dist/`
 
 ---
 
-## Client / Server Architecture
+## Client / Server Architecture and Deployment Topology
+
+Canonical API routes are mounted under `/api/v1`.
+
+The client may call the API directly in local development, but the recommended Vercel + Render production topology proxies `/api/:path*` through the Next.js client origin:
 
 ```text
-Browser (CareSync Client — Next.js, default http://localhost:3000)
-  │  public discovery requests (future wiring) / credentialed auth requests
-  │  Authorization: Bearer <access token>, cookies where applicable
-  ▼
-CareSync Server (Express API, default http://localhost:5000/api/v1)
-  ├── Middleware: Helmet, CORS allowlist, JSON parser, cookie-parser, auth, CSRF/origin, rate limit, validation, errors
-  ├── Routes (src/routes/)
-  │     ├── /api/v1/health
-  │     ├── /api/v1/auth
-  │     ├── /api/v1/operators, /clinics, /departments, /slots
-  │     ├── /api/v1/appointments, /payments, /documents, /uploads, /ai/conversations
-  │     ├── /api/v1/clinical-records, /prescriptions, /consultation-notes
-  │     ├── /api/v1/reviews, /favorites, /notifications, /support-tickets
-  │     ├── /api/v1/operators/me (profile, scheduling, verification documents, appointments)
-  │     ├── /api/v1/analytics/operator (+ /api/analytics/operator alias)
-  │     └── /api/v1/admin/* (analytics, transactions, operators, verification documents, accounts, refunds, reviews, support, audit logs)
-  ├── Services (business rules, ownership, state transitions)
-  ├── Repositories (interfaces + Mongoose adapters)
-  ├── Models (Mongoose schemas, indexes, shared conventions)
-  ├── Providers: Stripe gateways, ImgBB image uploader, OpenAI-compatible AI provider, Google OAuth HTTP provider, MongoDB GridFS private storage (in-memory mock in tests)
-  └── MongoDB (replica set required for multi-document transactions)
+Browser
+  -> https://caresync-health.vercel.app/api/v1/...   (same-origin request)
+  -> Next.js rewrite using API_PROXY_TARGET          (server-side Vercel env)
+  -> https://<render-service-origin>/api/v1/...
+  -> Express API
 ```
 
-- **Separation of concerns:** routes handle HTTP concerns; services own business rules and authorization context; repositories isolate persistence; explicit DTO allowlists shape responses. Tests use in-memory repositories for unit/HTTP tests and an isolated `mongodb-memory-server` replica set for integration tests.
-- **Client relationship:** the client is a separate Next.js application. It reads only `NEXT_PUBLIC_API_BASE_URL` and currently renders demo homepage content. The server's `CORS_ORIGINS` must include the client origin when browser requests are wired up.
-- **Secrets stay server-side:** JWT/cookie secrets, Stripe keys, the ImgBB API key, AI API keys, Google OAuth client secrets, database credentials, and any future storage credentials belong only in `server/.env`, never in client `NEXT_PUBLIC_*` variables.
+Why: `*.vercel.app` and `*.onrender.com` are different sites. A direct cross-site API call would not send the Server's `SameSite=Strict` refresh cookie and frontend JavaScript could not read the CSRF cookie set on the Render host. Proxying keeps both cookies first-party on the Vercel origin, so the existing cookie/CSRF security is preserved without weakening `SameSite`.
 
----
+Relevant settings:
 
-## Project Structure
+- Vercel: `NEXT_PUBLIC_API_BASE_URL=/api/v1`; server-side `API_PROXY_TARGET=https://<render-service-origin>` (bare origin only).
+- Render env: add the Vercel origin to `CORS_ORIGINS`; leave `AUTH_COOKIE_DOMAIN` unset for the Vercel proxy topology.
+- Google OAuth: `GOOGLE_OAUTH_REDIRECT_URI=https://caresync-health.vercel.app/api/v1/auth/google/callback` (must exactly match the Google Cloud console), so the OAuth callback also lands on the first-party client origin.
+- Stripe return URLs point to the Vercel client (`/payments/success?session_id={CHECKOUT_SESSION_ID}`, `/payments/cancel`).
+- Stripe webhooks must call the Render API **directly** at `/api/v1/payments/stripe/webhook`; webhook handling is mounted before the JSON body parser so Stripe signature verification receives raw bytes.
 
-```text
-server/
-├── src/
-│   ├── accounts/        # Admin account management (list, status, role, session revocation)
-│   ├── ai/              # AI provider boundary, OpenAI-compatible provider, conversation service/repository
-│   ├── analytics/       # Operator and admin analytics service/repository
-│   ├── appointments/    # Appointment service, DTOs, errors, repository
-│   ├── audit/           # Audit log service, redaction, repository
-│   ├── auth/            # Password hashing, tokens, cookies/CSRF, Google OAuth boundary, bootstrap
-│   ├── clinical/        # Clinical records, prescriptions, consultation notes (services/repositories)
-│   ├── config/          # env.ts, auth.ts, stripe.ts, imgbb.ts, ai.ts, database.ts
-│   ├── discovery/       # Public operator/clinic/department discovery
-│   ├── documents/       # Medical-document service, mock private storage provider
-│   ├── favorites/       # Patient favorites
-│   ├── middleware/      # authenticate, authorize, csrf, rateLimit, security, validate, errors
-│   ├── models/          # 23 Mongoose models + shared conventions
-│   ├── notifications/   # In-app notifications
-│   ├── operators/       # Operator self-service, admin verification, scheduling repository boundary
-│   ├── payments/        # Stripe Checkout gateway, payment service/repository
-│   ├── refunds/         # Stripe Refund gateway, refund service/repository
-│   ├── reviews/         # Reviews, moderation, ratings, featured/top-rated
-│   ├── routes/          # Express routers mounted in src/app.ts
-│   ├── scheduling/      # Availability rules, slots, schedule locks
-│   ├── scripts/         # Manual admin bootstrap CLI
-│   ├── seed/            # Deterministic synthetic seed framework and CLI
-│   ├── support/         # Support tickets and messages
-│   ├── types/           # Express request.auth typing
-│   ├── uploads/         # ImgBB image upload adapter and profile image service
-│   ├── utils/           # AppError, asyncRoute, logger, error mapping, pagination, validation
-│   ├── validation/      # Zod request/query schemas
-│   └── verification/    # Operator verification documents (private storage, admin review)
-├── tests/               # 110 Vitest files (unit, HTTP, isolated Mongoose integration)
-├── .env.example         # Documented safe placeholders (tracked)
-├── .gitignore           # Ignores .env and .env.* except .env.example
-├── eslint.config.mjs
-├── package.json
-├── tsconfig.json
-├── vitest.config.ts
-└── README.md
-```
+Do not put the Render origin, JWT/cookie secrets, Stripe secrets, OAuth secrets, ImgBB key, AI key, or database credentials in the client repository or in `NEXT_PUBLIC_*` variables.
+
+### Deploying the Server to Render
+
+1. Prepare the production MongoDB Atlas (or other replica-set) database. Multi-document transactions require a replica set. Before routing traffic, run the reviewed index workflow from `server/` against the authorized production database: `npm run indexes:plan`, then `npm run indexes:apply` in the approved change window, then `npm run indexes:verify`. The API never creates indexes at startup, and `/api/v1/health` returns `503` until the database is a writable replica-set primary and all declared indexes are ready. See `INDEX_MIGRATION_RUNBOOK.md`.
+2. In Render, create a Blueprint/Web Service from the `CareSync-Server` repository using the checked-in `render.yaml`. It configures Node.js 24, build `npm ci --include=dev && npm run build`, start `npm start`, health check `/api/v1/health`, and `TRUST_PROXY_HOPS=1`. The build explicitly includes devDependencies because `NODE_ENV=production` would otherwise make `npm ci` omit the TypeScript compiler.
+3. Enter every `sync: false` value in the Render dashboard: `MONGODB_URI`, `JWT_ACCESS_SECRET`, `AUTH_COOKIE_SECRET`, `CORS_ORIGINS`, the Google OAuth trio, the Stripe keys/return URLs, `AI_API_KEY`/`AI_MODEL`, and `IMGBB_API_KEY`. Use the verified Vercel client origin in `CORS_ORIGINS`, point Stripe return URLs at the verified Vercel client pages, and leave `AUTH_COOKIE_DOMAIN` unset for the Vercel same-origin proxy. `MONGODB_DB_NAME` defaults to `caresync` in the Blueprint; keep CLI jobs on the same database name.
+4. Configure the Stripe webhook in Stripe to call the Render API directly at `https://<render-service-origin>/api/v1/payments/stripe/webhook` (not through the Vercel proxy). Register the exact Google OAuth callback URI (`https://<verified-client-origin>/api/v1/auth/google/callback` when using the same-origin proxy) in Google Cloud.
+5. Deploy and confirm `GET https://<render-service-origin>/api/v1/health` returns `200` with `status: "ok"`. A `503` with `degraded` means the database connection, replica-set topology, or declared indexes are not ready; inspect the safe readiness fields and resolve before smoke testing.
+
+### Production smoke-test gate
+
+Use only the deployed test-mode Stripe configuration and synthetic test bookings; do not create a real charge. Verify the Vercel homepage and static assets, `/login`, `/register`, `/doctors`, doctor profile, and public clinic/department pages. Then verify registration/login, refresh restoration after a full browser reload, logout/session revocation, role-protected dashboard restoration, doctor search/filter pagination, booking without opening or completing a live checkout, and loading/API-unavailable states. Test on desktop, tablet, and mobile. Confirm the refresh cookie is HttpOnly, Secure in production, host-only on the Vercel origin, path `/api/v1/auth`, SameSite Strict; CSRF cookie is readable, Secure, host-only, path `/`, SameSite Strict. Confirm `AUTH_COOKIE_DOMAIN` is absent. Test Google OAuth only when its redirect URL exactly matches the configured Vercel origin; Google’s top-level callback uses the intentionally Lax OAuth-state cookie.
+
+Do not call a local build or these instructions proof of a production deployment. Live verification remains pending until the approved Vercel/Render URLs pass this checklist.
 
 ---
 
 ## Requirements
 
-- Node.js `>=24`
-- npm (the repository includes `package-lock.json`)
-- A MongoDB connection string (`mongodb://` or `mongodb+srv://`) for running the server, seed, and bootstrap CLIs.
-- A MongoDB replica-set deployment (for example MongoDB Atlas) for multi-document transactions used by booking/payment/refund/audit workflows. Standalone MongoDB does not support transactions.
-- The normal test suite requires no external database or external service; integration tests start an isolated local `mongodb-memory-server` replica set.
+- Node.js `>=24` and npm
+- MongoDB Atlas or another MongoDB replica set for multi-document transactions
+- Stripe Test Mode account/keys for online payments
+- Optional external integrations: Google OAuth credentials, ImgBB API key, OpenAI-compatible AI provider credentials
 
 ---
 
 ## Local Installation and Setup
 
-From the `server/` directory:
-
-```bash
+```powershell
+cd server
 npm install
 ```
 
-Create a local environment file from the tracked example:
+1. Copy `.env.example` to `.env` and fill in **local** values. Never commit `.env`. Do not use production credentials for local testing.
+2. Ensure MongoDB is reachable. Multi-document appointment transactions require a replica-set deployment.
+3. Start the API:
+
+   ```powershell
+   npm run dev
+   ```
+
+   Local API base: `http://localhost:5000/api/v1`; health: `http://localhost:5000/api/v1/health`.
+
+4. In another terminal, start the client from `../client` (see `../client/README.md`).
+
+For a same-origin local client proxy, set `API_PROXY_TARGET=http://localhost:5000` and `NEXT_PUBLIC_API_BASE_URL=/api/v1` in the client environment.
+
+---
+
+## Environment Configuration
+
+`server/.env.example` is the complete, authoritative template. It documents every variable and safe placeholder; real `.env` files are ignored by Git and must never be committed or printed. Copy it to `.env` locally or enter the values in the Render dashboard; never modify or commit an actual `.env` with production secrets as part of documentation.
+
+**Production requirement summary:**
+
+- **Mandatory at server startup in production:** `NODE_ENV=production`, `MONGODB_URI`, `JWT_ACCESS_SECRET` (≥32 chars), `AUTH_COOKIE_SECRET` (≥32 chars and different from the JWT secret), explicit `CORS_ORIGINS`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CHECKOUT_SUCCESS_URL`, and `STRIPE_CHECKOUT_CANCEL_URL` (non-loopback). `STRIPE_MODE` defaults to `test`, so test keys must match or `STRIPE_MODE=live` must be set explicitly with live keys.
+- **Feature-required:** `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI` (all three together) for Google login; `AI_API_KEY` and `AI_MODEL` for CareSync AI; `IMGBB_API_KEY` for profile image uploads. Missing feature credentials fail closed for that feature without taking down the rest of the API, except Stripe which is validated at startup.
+- **Optional with defaults:** `MONGODB_DB_NAME` (default `caresync`; keep API and CLIs on the same value), `PORT` (default `5000`), `TRUST_PROXY_HOPS` (default `0`; Render uses `1`), `AUTH_COOKIE_DOMAIN` (leave unset for the Vercel same-origin proxy), `STRIPE_PUBLISHABLE_KEY` (unused by current client), `AI_BASE_URL`, `AI_REQUEST_TIMEOUT_MS`, `IMGBB_UPLOAD_URL`, and the stale-hold scheduler variables. Blank optional values are treated as unset.
+- **Manual CLI-only (never read during normal startup):** `SEED_ENABLED`, `ADMIN_BOOTSTRAP_*`, `DEPARTMENTS_BOOTSTRAP_ENABLED`.
+
+Key groups:
+
+| Group | Main variables | Notes |
+|---|---|---|
+| Core | `NODE_ENV`, `PORT`, `TRUST_PROXY_HOPS`, `MONGODB_URI`, `MONGODB_DB_NAME` | Use a dedicated database name; keep API and CLIs on the same database. Production behind Render uses `TRUST_PROXY_HOPS=1` (as in `render.yaml`). |
+| Auth/cookies | `JWT_ACCESS_SECRET`, `AUTH_COOKIE_SECRET`, `CORS_ORIGINS`, optional `AUTH_COOKIE_DOMAIN` | Secrets must be at least 32 characters and different from each other. Production CORS fails closed if no explicit origins are set. Access TTL is 15 minutes; refresh session TTL is 7 days. |
+| Google OAuth | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI` | Configure all three together or leave all unset. Callback path must be `/api/v1/auth/google/callback`. |
+| Stripe | `STRIPE_MODE`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, optional `STRIPE_PUBLISHABLE_KEY`, `STRIPE_CHECKOUT_SUCCESS_URL`, `STRIPE_CHECKOUT_CANCEL_URL` | `STRIPE_MODE` defaults to `test`; test and live keys are never mixed. Production return URLs must not use localhost/loopback. Webhook endpoint: `/api/v1/payments/stripe/webhook`. |
+| ImgBB | `IMGBB_API_KEY`, optional `IMGBB_UPLOAD_URL` | Server-only key. Upload requests fail closed when the key is missing while the rest of the API runs. |
+| AI | `AI_API_KEY`, `AI_MODEL`, optional `AI_BASE_URL`, `AI_REQUEST_TIMEOUT_MS` | Server-only key. Defaults to an OpenAI-compatible endpoint; fail-closed when credentials/model are missing. |
+| Stale-hold scheduler | `STALE_HOLD_SCHEDULER_ENABLED` (default `false`), optional `STALE_HOLD_SCHEDULER_INTERVAL_MS`, `STALE_HOLD_SCHEDULER_LEASE_TTL_MS`, `STALE_HOLD_SWEEP_BATCH_SIZE`, `STALE_HOLD_SWEEP_MAX_BATCHES` | Optional in-process scheduler; disabled by default. Invalid values fail startup without echoing values. See `STALE_HOLD_SWEEP_RUNBOOK.md`. |
+| Rate limiting | No env variables | Nine buckets configured in code. Default store is in-memory per limiter, which is single-instance only and resets on restart. Inject a shared `RateLimitStoreFactory` via `createApp` before multi-instance deployment; all limiters fail closed on store errors. |
+| Manual CLI-only | `SEED_ENABLED`, one-time `ADMIN_BOOTSTRAP_*`, `DEPARTMENTS_BOOTSTRAP_ENABLED` | Never read during normal server startup. Run only intentionally against an authorized non-production/local database. |
+
+### Health readiness
+
+`GET /api/v1/health` is the Render health check. It is read-only and cached, never imports the index catalog eagerly, and returns `200` only when:
+
+- the database connection is connected,
+- the MongoDB topology is a writable replica-set primary (`hello`), and
+- the cached index plan reports `ready` (every declared schema index present with no conflicts/blockers).
+
+Otherwise it returns `503` with the standard error envelope and the safe readiness fields `status`, `database`, `topology`, `indexes` (status only, plus numeric counts), `uptimeSeconds`, and `timestamp`. It never leaks `MONGODB_URI`, credentials, index definitions, or document data. Startup does not create indexes; see `INDEX_MIGRATION_RUNBOOK.md` for the reviewed manual index workflow before deploying a build with new indexes.
+
+### Production integration and scaling notes
+
+- **MongoDB:** use a replica-set URI (Atlas is one option); standalone MongoDB is not transaction-ready. Complete the reviewed `indexes:plan` → approval/backup → `indexes:apply` → `indexes:verify` sequence in `INDEX_MIGRATION_RUNBOOK.md` before routing traffic. Do not run index commands from application startup.
+- **Render:** `render.yaml` pins Node.js 24, `npm ci --include=dev && npm run build`, `npm start`, `/api/v1/health`, and `TRUST_PROXY_HOPS=1`. It currently selects the free plan; expect cold starts/sleep and verify provider limits before relying on it for appointment workflows. Upgrade only through an authorized account decision; this task changes no paid plan.
+- **Vercel proxy/CORS:** set `NEXT_PUBLIC_API_BASE_URL=/api/v1` and `API_PROXY_TARGET=https://<render-service-origin>` in each Vercel environment that builds the app. Add the exact deployed Vercel origin (and only intentionally used preview origins) to Render `CORS_ORIGINS`. Wildcards are rejected. Keep `AUTH_COOKIE_DOMAIN` absent.
+- **Google OAuth:** set the client ID, secret, and redirect URI together. The redirect URI is `https://<verified-vercel-origin>/api/v1/auth/google/callback` and must exactly match the Google OAuth client. Configure each environment explicitly; no account configuration is changed by this repository.
+- **Stripe:** `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, and non-loopback success/cancel URLs are startup-required. Use matching Stripe test-mode credentials (`STRIPE_MODE=test`) for deployment smoke tests. Configure webhook destination directly as `https://<render-service-origin>/api/v1/payments/stripe/webhook`; never proxy webhook signature verification through Vercel. Do not use live keys or create real transactions during verification.
+- **AI and image uploads:** `AI_API_KEY` + `AI_MODEL` and `IMGBB_API_KEY` are server-only optional feature configuration. If absent, those features fail safely while unrelated API routes remain available. Never place these values in `NEXT_PUBLIC_*` or client files.
+- **Rate limiting:** current limiter storage is in-memory and therefore single-instance only; restart resets counters and multiple Render instances do not share counts. Before horizontal scaling, provide a shared `RateLimitStoreFactory` with atomic counters/expiry, outage behavior, and security review. Do not treat the scheduler lease as shared rate-limit storage.
+- **Stale holds:** scheduler is disabled by default. Choose either the single Render service's leased in-process scheduler or a separately operated one-shot Cron Job; do not enable both without an explicit reason. See `STALE_HOLD_SWEEP_RUNBOOK.md`. The DB lease protects cross-worker sweeps, but not the in-memory rate limiter.
+
+### Safe deployment sequence
+
+1. Confirm the intended Vercel root (`client`), Node 24, `npm ci`, and `npm run build`; set the exact proxy variables before build. Never store server secrets in the client project.
+2. Prepare a replica-set MongoDB target and run the reviewed index plan/apply/verify workflow against that authorized target; no production writes are performed by this checklist.
+3. Configure Render secrets using the names in `.env.example` without copying credentials into source control. Set exact CORS origins and leave `AUTH_COOKIE_DOMAIN` unset.
+4. Deploy Render and wait for `/api/v1/health` to return `200`. A `503` is a blocker: check DB connectivity/replica-set primary and index readiness; do not route traffic or bypass readiness.
+5. Configure Google OAuth redirect and Stripe test-mode webhook/return URLs as above, then build/deploy Vercel. External account changes are operator actions and are not part of this code change.
+6. Run the smoke-test gate above, including cookie inspection, refresh after reload, protected route, discovery, booking without completing checkout, and mobile/tablet/desktop. Verify loading and unavailable-service states.
+7. Confirm logs show no configuration, CORS, database, or upstream proxy errors. Record the deployed build identifiers and health result. If failures arise, rollback the app build, keep the database/index state intact, and resolve forward; index rollback is a separately reviewed manual operation.
+
+### Cancellation and refund integrity
+
+`POST /api/v1/appointments/:appointmentId/cancel` (patient) and the operator cancellation endpoint enforce the same policy inside `AppointmentService` before any audit write or slot release:
+
+- Cancellation is allowed for `pending` or `confirmed` appointments when no captured payment has an unrefunded balance.
+- While any captured payment (`paid` or `partially_refunded`) has `amountPoisha - refundedAmountPoisha > 0`, cancellation is rejected with `409 APPOINTMENT_REFUND_REQUIRED`. Payments with `refunded` status, and absent/pending/failed/cancelled payments, never block cancellation.
+- The Server does not trigger an automatic provider refund on cancellation; an administrator completes the refund through the existing admin refund flow before the appointment can be cancelled.
+- The client patient detail page mirrors this policy: it shows the cancel action only for pending/confirmed appointments without an outstanding captured balance, and otherwise shows a refund-required notice. Any stale client that still submits the request receives the safe `409` error message.
+
+### AI conversation deletion and privacy
+
+- `DELETE /api/v1/ai/conversations/:conversationId` is patient-authenticated and owner-scoped. It deletes the conversation (and its embedded messages) and appends a metadata-only `ai.conversation_deleted` audit entry in one MongoDB transaction. Audit summaries contain no title or message content.
+- Missing, invalid, and non-owned ids never reveal another user's data: invalid ids return `400 VALIDATION_ERROR`, and missing/non-owned ids return `404 RESOURCE_NOT_FOUND`. Operators/admins are rejected by role middleware (`403`). Repeating a delete is a `404` and does not create extra audit entries.
+- AI conversations are private to the owning patient account and retained until the patient deletes them; there is no automatic expiry. The client history panel requires explicit confirmation before calling delete, clears the active chat if it was deleted, and discloses this privacy/retention behavior on the AI assistant page.
+
+### Admin appointment oversight API
+
+- `GET /api/v1/admin/appointments` — admin-only, strict query schema: optional `status`, `patientId`, `operatorId`, `clinicId`, `departmentId`, Dhaka `date` (`YYYY-MM-DD`) or `from`/`to` ISO instants (mutually exclusive with `date`, max 366 days), `page`, `limit` (1-100, default 20), `sort=asc|desc` (default `desc`). Unknown parameters and malformed ObjectIds are rejected with a safe `400 VALIDATION_ERROR`. Responses use the safe `AppointmentDto` and pagination DTO.
+- `GET /api/v1/admin/appointments/:appointmentId` — admin-only detail across all patients/operators; invalid ids return `400`, missing ids return `404 RESOURCE_NOT_FOUND` (non-enumerating).
+- Each list and detail read appends a metadata-only audit entry (`admin.appointments_listed` or `admin.appointment_viewed`) with actor, filters/counts or appointment id/status. No cancellation reason, free-text patient input, or provider secret is stored in the audit summary. If the audit append fails, the request fails closed with `500` and returns no appointment data. No admin mutation/cancel/refund endpoint is exposed by these routes.
+- The legacy unversioned `/api/admin/...` compatibility rewrite also applies to these routes, with the same admin auth and validation.
+
+---
+
+## External Integrations
+
+### Stripe Test Mode
+
+- Configure Stripe Test Mode keys and webhook secret on the Server.
+- Create Checkout sessions through `POST /api/v1/payments/initiate` (patient-authenticated) from pending online appointments; the client redirects to the returned Checkout URL.
+- For local webhook forwarding:
+
+  ```powershell
+  stripe listen --forward-to localhost:5000/api/v1/payments/stripe/webhook
+  ```
+
+- In production configure the Stripe webhook endpoint directly at `https://<render-service-origin>/api/v1/payments/stripe/webhook`.
+- Payment state is confirmed by signed webhook events, not by redirect query parameters. The admin API exposes refund, transaction audit, payment audit, and reconciliation flows.
+
+### Google OAuth
+
+- Configure `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and `GOOGLE_OAUTH_REDIRECT_URI`.
+- Add the exact redirect URI in Google Cloud. Local example: `http://localhost:5000/api/v1/auth/google/callback`. With the Vercel proxy: `https://caresync-health.vercel.app/api/v1/auth/google/callback`.
+- The API uses PKCE/state protection and links/creates accounts according to role rules. Live Google consent is not exercised by unit tests.
+
+### AI Health Assistant
+
+- Configure `AI_API_KEY` and `AI_MODEL`; optionally set `AI_BASE_URL` for another OpenAI-compatible provider and `AI_REQUEST_TIMEOUT_MS`.
+- Conversations are patient-authenticated under `/api/v1/ai/conversations`; responses include safety disclaimers and ground department/specialist suggestions in directory data.
+- Real provider calls require valid external credentials and have not been verified by local source changes.
+
+### ImgBB and Private Documents
+
+- Profile image upload: `POST /api/v1/uploads/profile-image`, authenticated, validated before forwarding to ImgBB.
+- Private medical/verification documents are stored in MongoDB GridFS (`private_documents` outside tests), not ImgBB, and are served only through audited admin/authorized endpoints.
+
+---
+
+## Development Commands
 
 ```powershell
-# PowerShell
-Copy-Item .env.example .env
+npm run dev                         # tsx watch src/server.ts
+npm run typecheck                   # tsc --noEmit
+npm run lint                        # ESLint
+npm test                            # full Vitest suite
+npm run build                       # compile to dist/
+npm run start                       # node dist/server.js
 ```
 
-```bash
-# Bash
-cp .env.example .env
+Operational scripts (run only with explicit authorization and the correct environment):
+
+```powershell
+npm run indexes:plan                # read-only index plan
+npm run indexes:verify              # verify deployed indexes
+npm run indexes:apply               # writes indexes (requires authorization)
+npm run departments:bootstrap       # read-only department plan
+npm run departments:bootstrap:apply # writes missing departments (requires authorization)
+npm run bootstrap:admin             # one-time admin bootstrap (requires authorization)
+npm run stale-holds:sweep           # stale appointment hold cleanup (requires authorization)
+npm run seed                        # synthetic local seed only; blocked in production
 ```
 
-Fill in local values in `.env` (never commit it):
-
-- `MONGODB_URI` - your local/development MongoDB connection string.
-- `MONGODB_DB_NAME` - optional explicit database name (default `caresync`). It overrides any database path in `MONGODB_URI` and must be identical for the API, CLIs and cron/workers.
-- `JWT_ACCESS_SECRET` and `AUTH_COOKIE_SECRET` — two different random secrets of at least 32 characters. For example:
-  ```bash
-  node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
-  ```
-- `CORS_ORIGINS` — explicit client origin(s), for example `http://localhost:3000`.
-- `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` — Stripe Test Mode values (replace the `sk_test_replace_me` / `whsec_replace_me` placeholders; the default app constructs Stripe gateways at startup and fails closed without them).
-
-Start the development server:
-
-```bash
-npm run dev
-```
-
-Verify the API:
-
-```bash
-curl http://localhost:5000/api/v1/health
-```
-
-The default local API base URL is `http://localhost:5000/api/v1`.
-
-> **Never commit `.env` or real credentials.** `.env` and `.env.*` are git-ignored; only `.env.example` is unignored and tracked. Validation errors report variable names/messages, never values.
-
----
-
-## Environment Variables
-
-The source code reads exactly the variables below (from `src/config/env.ts`, `src/config/auth.ts`, `src/config/stripe.ts`, `src/config/imgbb.ts`, `src/config/ai.ts`, `src/seed/seedConfig.ts`, and `src/auth/adminBootstrap.ts`). Copy `.env.example` to `.env` and provide real values locally.
-
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `NODE_ENV` | No | `development` | One of `development`, `test`, `production`. Controls production-only safeguards (Secure cookies, CORS requirement, Stripe return-URL requirements, seed refusal). |
-| `PORT` | No | `5000` | HTTP port (integer `1`–`65535`). |
-| `TRUST_PROXY_HOPS` | No | `0` | Number of trusted reverse-proxy hops (`0`–`10`). Keep `0` for direct connections; use `1` (or the platform's documented value) behind Render/Vercel so rate limiting sees the real client IP. |
-| `MONGODB_URI` | Yes | - | MongoDB connection string starting with `mongodb://` or `mongodb+srv://`. Never log or commit it. |
-| `MONGODB_DB_NAME` | No | `caresync` | Explicit database name (1-63 chars; letters, digits, `_`, `-`). Overrides any database path in `MONGODB_URI`; must match across the API, CLIs and workers. |
-| `JWT_ACCESS_SECRET` | Yes | — | Server-side HS256 signing secret; at least 32 characters and must differ from `AUTH_COOKIE_SECRET`. |
-| `AUTH_COOKIE_SECRET` | Yes | — | Server-side HMAC-SHA256 secret used to sign and verify the OAuth state cookie payload; at least 32 characters and must differ from `JWT_ACCESS_SECRET`. |
-| `CORS_ORIGINS` | Yes in production | `http://localhost:3000,http://localhost:5173` outside production | Comma-separated explicit `http(s)` origins for credentialed CORS. Wildcards, paths, queries, fragments, and credentials are rejected. Empty/unset in production fails closed. |
-| `GOOGLE_OAUTH_CLIENT_ID` | No | disabled | Google OAuth client ID. Must be configured together with `GOOGLE_OAUTH_CLIENT_SECRET` and `GOOGLE_OAUTH_REDIRECT_URI`. |
-| `GOOGLE_OAUTH_CLIENT_SECRET` | No | disabled | Server-only Google OAuth client secret. Never expose it to the client or commit it. |
-| `GOOGLE_OAUTH_REDIRECT_URI` | No | disabled | Must be an `http(s)` URL without credentials or fragments whose path is exactly `/api/v1/auth/google/callback`. Example local callback: `http://localhost:5000/api/v1/auth/google/callback`. |
-| `STRIPE_SECRET_KEY` | Yes | — | Stripe Test Mode secret API key (`sk_test_…`). Server startup fails closed without it; never expose to the browser. |
-| `STRIPE_WEBHOOK_SECRET` | Yes | — | Signing secret (`whsec_…`) for `/api/v1/payments/stripe/webhook`; server startup fails closed without it. |
-| `STRIPE_PUBLISHABLE_KEY` | No | — | Optional Stripe Test Mode publishable key (`pk_test_…`). Parsed as an optional trimmed string by `src/config/stripe.ts`, but not used by current server routes (no client payment UI yet). |
-| `STRIPE_CHECKOUT_SUCCESS_URL` | No | `http://localhost:3000/payments/success?session_id={CHECKOUT_SESSION_ID}` | `http(s)` URL Stripe redirects to after Checkout success. The `{CHECKOUT_SESSION_ID}` placeholder is preserved. Required in production, where localhost/loopback hosts are rejected. |
-| `STRIPE_CHECKOUT_CANCEL_URL` | No | `http://localhost:3000/payments/cancel` | `http(s)` URL Stripe redirects to when the patient cancels Checkout. Required in production, where localhost/loopback hosts are rejected. |
-| `IMGBB_API_KEY` | Yes for profile-image uploads | — | Server-only ImgBB API key used by `POST /api/v1/uploads/profile-image`. The server still starts without it, but upload requests fail closed. Never expose it to the browser, log it, or commit it. |
-| `IMGBB_UPLOAD_URL` | No | `https://api.imgbb.com/1/upload` | Optional `http(s)` override of the ImgBB upload endpoint (no credentials allowed). |
-| `AI_API_KEY` | Yes for the AI assistant | — | Server-only key for the configured LLM provider. The assistant fails closed without it; never expose it to the browser, log it, or commit it. |
-| `AI_MODEL` | Yes for the AI assistant | — | Provider model name (at most 128 characters). |
-| `AI_BASE_URL` | No | `https://api.openai.com/v1` | OpenAI-compatible API base URL (for example Gemini's compatible endpoint). Must be `http(s)` without credentials, query, or fragment. |
-| `AI_REQUEST_TIMEOUT_MS` | No | `30000` | Provider request timeout in milliseconds (1000–120000). |
-| `SEED_ENABLED` | No (required for `npm run seed`) | disabled | Must be `true` (case-insensitive, surrounding whitespace ignored) to run `npm run seed` in `development`/`test`. `NODE_ENV=production` is always refused. Not read by the HTTP server. |
-| `ADMIN_BOOTSTRAP_ENABLED` | No (required for `npm run bootstrap:admin`) | disabled | Must be `true` (case-insensitive, surrounding whitespace ignored) for the one-time admin bootstrap CLI. Never read by normal server startup. |
-| `ADMIN_BOOTSTRAP_EMAIL` | No (required to bootstrap) | — | Explicit first-admin email for the manual CLI. No default admin email exists. |
-| `ADMIN_BOOTSTRAP_PASSWORD` | No (required to bootstrap) | — | Policy-compliant first-admin password for the manual CLI (8–256 characters, at least one lowercase, one uppercase, and one symbol). Never commit or print it. |
-| `ADMIN_BOOTSTRAP_NAME` | No | `CareSync Administrator` | Optional first-admin display name for the manual CLI. |
-
-### Fixed authentication/JWT settings (not environment variables)
-
-This project uses **custom HS256 JWT authentication** (`jsonwebtoken`), not Better Auth. The following values are constants in `src/config/auth.ts` and are not configurable through `.env`:
-
-- **JWT issuer:** `caresync-server`
-- **JWT audience:** `caresync-api`
-- **Access token TTL:** 15 minutes (`900` seconds)
-- **Refresh session TTL:** 7 days (`604800` seconds)
-- **OAuth state TTL:** 10 minutes (`600` seconds)
-- **Cookies:** `caresync_refresh` (`HttpOnly`, `SameSite=Strict`, `Path=/api/v1/auth`), `caresync_csrf` (readable by browser JS for CSRF header, `SameSite=Strict`, `Path=/`, optional `AUTH_COOKIE_DOMAIN` for sibling subdomains), `caresync_oauth_state` (`HttpOnly`, `SameSite=Lax`, `Path=/api/v1/auth/google`)
-- Cookies use `Secure` when `NODE_ENV=production`; production must run over HTTPS.
-- Access tokens are returned in JSON as `accessToken` with `tokenType: "Bearer"` and `expiresIn: 900`; refresh tokens are delivered only through the refresh cookie.
-- `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout` require a trusted `Origin` header from `CORS_ORIGINS` and a matching `X-CSRF-Token` header/`caresync_csrf` cookie.
-
-### Stripe configuration notes
-
-- Online payments use **Stripe Test Mode** only. Do not put live keys in `.env`, source files, or tests.
-- No Stripe price/product ID environment variables are read. Checkout Sessions use inline `price_data` with product name `CareSync consultation`, currency `bdt`, and the appointment consultation fee in integer poisha. Idempotency prefixes are `caresync_checkout_` and `caresync_refund_`.
-- Webhook endpoint: `POST /api/v1/payments/stripe/webhook`; it is mounted before `express.json()` so signatures are verified against raw request bytes. Handled events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed`, and `payment_intent.canceled`.
-- **BDT caveat:** confirm BDT presentment/settlement support and minimum charge amounts for your Stripe account/region in Test Mode before any live rollout.
-
-### Features with no environment variables yet
-
-- **Private document storage:** no storage environment variables are read. Outside tests the server uses `MongoGridFSPrivateStorageProvider` (`providerName: "mongodb-gridfs"`) in the explicitly configured database (`MONGODB_DB_NAME`, default `caresync`, on the `MONGODB_URI` deployment); tests use the in-memory `MockPrivateStorageProvider`. Bytes are durable across restarts in MongoDB, addressed by opaque keys, and no public document URLs exist.
-
-### Legacy/unused names in the local `.env`
-
-An audit of the local (git-ignored) `server/.env` found legacy keys that the current source code does **not** read. They are intentionally not documented as supported configuration:
-
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `SSLCOMMERZ_IS_LIVE`, `STORAGE_PROVIDER`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET`.
-
-In particular, the supported Google names are `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and `GOOGLE_OAUTH_REDIRECT_URI` (configured together, with the callback path enforced); the legacy `GOOGLE_CLIENT_*` / `GOOGLE_REDIRECT_URI` names are ignored. Do not rename or add only part of the supported Google trio in a way that leaves configuration invalid. No secret values are reproduced here.
-
----
-
-## Stripe Test Mode Setup
-
-1. In the Stripe Dashboard (Test Mode), create or locate a test secret key and set `STRIPE_SECRET_KEY` locally.
-2. Forward webhooks to the local server and copy the printed signing secret into `STRIPE_WEBHOOK_SECRET`:
-   - `stripe listen --forward-to localhost:5000/api/v1/payments/stripe/webhook`
-   - Or register `/api/v1/payments/stripe/webhook` in the Dashboard and subscribe it to the handled events listed above.
-3. Set `STRIPE_CHECKOUT_SUCCESS_URL` / `STRIPE_CHECKOUT_CANCEL_URL` to the frontend return pages. The success URL may include `{CHECKOUT_SESSION_ID}`; it is a UI redirect only and never confirms payment by itself. In production both values are required and must not use localhost or a loopback address.
-4. Keep webhook signature verification on raw request bytes; do not place a body-parsing/JSON-mutating proxy ahead of the webhook route.
-5. The client payment UI is not part of this repository yet; a future client calls `POST /api/v1/payments/initiate` with the patient session and redirects the browser to the returned `checkout.redirectUrl`.
-
----
-
-## AI Health Assistant Setup
-
-1. Set `AI_API_KEY` and `AI_MODEL` in `server/.env`. These are server-only values; never send them to the client.
-2. Optionally set `AI_BASE_URL` to any OpenAI-compatible Chat Completions endpoint (for example `https://generativelanguage.googleapis.com/v1beta/openai` for Gemini) and `AI_REQUEST_TIMEOUT_MS`.
-3. Missing or invalid configuration fails closed with `500 AI_INVALID_CONFIGURATION` when the assistant is used; provider timeouts/outages return `502 AI_PROVIDER_UNAVAILABLE`; provider HTTP 429 returns `429 AI_RATE_LIMITED`.
-4. The adapter uses the OpenAI-compatible Chat Completions protocol. Provider response bodies, API keys, and patient message content are never logged in errors or audit entries.
-5. Safety behavior is enforced server-side regardless of provider: emergency guidance, mandatory disclaimer, diagnosis/prescription refusal, unsafe-output blocking, bounded history, per-user rate limiting, and external-provider privacy approval. Triage replies may recommend a matching department and verified available specialists from the database, but never replace a licensed doctor.
-
----
-
-## Google OAuth Setup
-
-1. In Google Cloud Console, create an OAuth 2.0 **Web application** client.
-2. Add the exact authorized redirect URI: `http://localhost:5000/api/v1/auth/google/callback` locally (or `https://<api-domain>/api/v1/auth/google/callback` in deployment).
-3. Set `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and `GOOGLE_OAUTH_REDIRECT_URI` together in `server/.env`. The server validates the callback path and refuses partial configuration.
-4. `GET /api/v1/auth/google/start` begins login; an authenticated `POST /api/v1/auth/google/link/start` links Google to the current account. Existing email/password login and refresh-token rotation are unaffected.
-5. The legacy names `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REDIRECT_URI` are not read.
-
----
-
-## Scripts and Development Commands
-
-Run all commands from `server/`:
-
-| Command | Purpose |
-|---|---|
-| `npm run dev` | Start development server in watch mode (`tsx watch src/server.ts`) |
-| `npm run build` | Compile TypeScript to `dist/` (`tsc -p tsconfig.json`) |
-| `npm start` | Run compiled server (`node dist/server.js`) |
-| `npm run typecheck` | Type-check without emitting files (`tsc --noEmit`) |
-| `npm run lint` | Run ESLint over the repository |
-| `npm test` | Run the full Vitest suite (`vitest run`; no external database or external service required) |
-| `npm run seed` | Run the manual synthetic seed CLI (`tsx src/seed/runSeed.ts`); requires `SEED_ENABLED=true`, non-production `NODE_ENV`, and valid `MONGODB_URI`. Never runs automatically. |
-| `npm run bootstrap:admin` | Run the one-time manual admin bootstrap CLI (`tsx src/scripts/bootstrapAdmin.ts`); requires `ADMIN_BOOTSTRAP_ENABLED=true` plus email/password values. Never runs automatically at startup. |
-| `npm run stale-holds:sweep` | Run the standalone stale-hold sweep worker (`tsx src/scripts/runStaleHoldSweep.ts`); requires `STALE_HOLD_SWEEP_ENABLED=true` and a valid `MONGODB_URI`. Never starts inside the web server. See [`STALE_HOLD_SWEEP_RUNBOOK.md`](./STALE_HOLD_SWEEP_RUNBOOK.md). |
-| `npm run departments:bootstrap` | Read-only plan for the initial platform department configuration (`tsx src/scripts/bootstrapDepartments.ts`); requires `DEPARTMENTS_BOOTSTRAP_ENABLED=true` and a valid `MONGODB_URI`. Never runs automatically. |
-| `npm run departments:bootstrap:apply` | Idempotent apply of the initial department configuration (`... --apply`); creates only missing departments by slug and never overwrites existing or admin-edited records. |
-| `npm run indexes:plan` | Read-only index inspection against `MONGODB_URI` (`tsx src/scripts/bootstrapIndexes.ts --plan`). Reports every declared schema index as present/missing/conflict and preflights missing unique indexes for duplicate data. Never writes. |
-| `npm run indexes:verify` | Read-only index gate; exits non-zero if any declared index is missing or blocked. |
-| `npm run indexes:apply` | Reviewed manual index bootstrap; creates only missing declared indexes, blocks without changes on conflicts/duplicate data, never drops/rebuilds indexes, and verifies afterward. See [`INDEX_MIGRATION_RUNBOOK.md`](./INDEX_MIGRATION_RUNBOOK.md). |
-
-### Test, Lint, Typecheck, and Build
-
-```bash
-# Typecheck
-npm run typecheck
-
-# Lint
-npm run lint
-
-# Full test suite (119 test files / 904 tests)
-npm test
-
-# Compile production output to dist/
-npm run build
-```
-
-- Unit and HTTP tests use synthetic fixtures, in-memory repositories, and ephemeral localhost Express servers; they never use real credentials or a real database.
-- Integration tests start isolated local `mongodb-memory-server` replica sets with dedicated test databases and clean up afterward; they never connect to Atlas or a real database.
-- The normal test suite never runs the seed or admin bootstrap CLIs and never makes real external calls to Google, Stripe, or an AI/storage provider.
-- The commands above pass in the current repository state. The `seed`, `bootstrap:admin`, `departments:bootstrap*`, and `indexes:*` CLIs require explicit opt-in and a disposable local/authorized database, so they are documented but not executed against any real/shared/production database; without their opt-in flags `seed`, `bootstrap:admin`, and `departments:bootstrap*` fail closed with `SEED_NOT_ENABLED`, `ADMIN_BOOTSTRAP_DISABLED`, and the department-bootstrap disabled error respectively.
+See the server runbooks for procedures and safeguards: `INDEX_MIGRATION_RUNBOOK.md`, `PAYMENT_RECOVERY_RUNBOOK.md`, `STALE_HOLD_SWEEP_RUNBOOK.md`, `BMDC_VERIFICATION_RUNBOOK.md`, `DOCTOR_DIRECTORY_PHASE5.md`, `REAL_DOCTOR_DATA_PHASE4.md`.
 
 ---
 
 ## API Overview
 
-- **Base URL (local):** `http://localhost:5000/api/v1`. All paths below are relative to `/api/v1` unless noted.
-- **Response envelope:** success `{ "success": true, "data": ... }`; error `{ "success": false, "error": { "code", "message", "details?" } }`.
-- **Authentication:** protected routes require `Authorization: Bearer <accessToken>`. Public routes need no authentication. Role requirements are enforced by middleware (`patient`, `operator`, `admin`); suspended accounts are rejected even with a valid token. Resource ownership failures use `404` to avoid leaking existence.
-- **Validation:** strict Zod schemas live in `src/validation/`; invalid input returns `400 VALIDATION_ERROR` without echoing submitted values.
-- **Rate limiting:** all auth routes except `GET /auth/me` (patient/operator registration, login, refresh, logout, and Google start/link/callback) share an in-memory limiter (default 20 requests / 15 minutes / IP).
+All canonical endpoints are under `/api/v1` and use JSON envelopes (`{ success: true, data }` or `{ success: false, error }`).
 
-### Public and authentication endpoints
+- **Health:** `GET /api/v1/health`
+- **Auth:** `/api/v1/auth/*` (register patient/operator, login, refresh, logout, me, Google OAuth)
+- **Discovery:** `/api/v1/operators`, `/api/v1/clinics`, `/api/v1/departments`, `/api/v1/locations`
+- **Reviews/favorites/notifications/support:** `/api/v1/reviews`, `/api/v1/favorites`, `/api/v1/notifications`, `/api/v1/support-tickets`
+- **Scheduling:** public `/api/v1/slots`; operator self-service `/api/v1/operators/me/*`
+- **Appointments:** `/api/v1/appointments` (patient); `/api/v1/operators/me/appointments/*` (operator queue/progress)
+- **Clinical:** `/api/v1/clinical-records`, `/api/v1/prescriptions`, `/api/v1/consultation-notes`, `/api/v1/documents`
+- **AI:** `/api/v1/ai/conversations` (list/create/get/send, plus `DELETE /api/v1/ai/conversations/:conversationId` for owner-scoped permanent deletion)
+- **Payments/refunds:** `/api/v1/payments`, `/api/v1/payments/me`, `/api/v1/payments/stripe/webhook`, `/api/v1/admin/refunds`, `/api/v1/admin/transactions`, `/api/v1/admin/payments`
+- **Analytics:** `/api/v1/analytics/operator`, `/api/v1/admin/analytics`
+- **Admin:** `/api/v1/admin/appointments` (read-only oversight), `/api/v1/admin/operators`, `/api/v1/admin/clinics`, `/api/v1/admin/accounts`, `/api/v1/admin/departments`, `/api/v1/admin/reviews`, `/api/v1/admin/support-tickets`, `/api/v1/admin/audit-logs`, and verification-document routes
 
-| Area | Method & path | Notes |
-|---|---|---|
-| Health | `GET /health` | Application status, MongoDB connection state, uptime, timestamp. |
-| Auth | `POST /auth/register/patient` | Register a patient; returns user, access token, and auth cookies. |
-| Auth | `POST /auth/register/operator` | Register an operator plus pending `OperatorProfile`; returns session. |
-| Auth | `POST /auth/login` | Email/password login; identical `401` for unknown email or wrong password. |
-| Auth | `POST /auth/refresh` | Rotate refresh session; requires refresh cookie + trusted `Origin` + CSRF header. |
-| Auth | `POST /auth/logout` | Revoke presented session, clear cookies; idempotent `204`; requires trusted `Origin` + CSRF. |
-| Auth | `GET /auth/me` | Current safe public user; requires Bearer access token. |
-| Auth | `PATCH /auth/me` | Updates only the authenticated user's own `name`, `phone`, `bio`, and `avatarUrl` (nullable to clear); strict allowlist, no client-supplied user id. |
-| Auth | `GET /auth/google/start` | Starts Google OAuth with a signed state cookie; returns `503 GOOGLE_OAUTH_NOT_CONFIGURED` when the Google trio is not configured. |
-| Auth | `POST /auth/google/link/start` | Authenticated Google account-link start; requires Bearer token. |
-| Auth | `GET /auth/google/callback` | OAuth callback; validates signed state + PKCE, exchanges the code with Google, handles consent denial, and issues the existing auth session. |
-| Discovery | `GET /operators`, `GET /operators/:id` | Verified, active operators; explicit public DTOs. |
-| Discovery | `GET /clinics`, `GET /clinics/:idOrSlug` | Verified clinics; detail by ObjectId or slug. |
-| Discovery | `GET /departments`, `GET /departments/:idOrSlug` | Departments; detail by ObjectId or slug. |
-| Scheduling | `GET /slots`, `GET /slots/:slotId` | Public slot listing and detail. |
-| Reviews | `GET /operators/:operatorId/reviews`, `GET /operators/:operatorId/rating` | Public approved reviews/rating summary for an operator. |
-| Reviews | `GET /clinics/:clinicId/reviews`, `GET /clinics/:clinicId/rating` | Public approved reviews/rating summary for a clinic. |
-| Reviews | `GET /reviews/top-rated-operators`, `GET /reviews/featured-operators` | Public ranked/featured verified operator lists. |
-| Payments | `POST /payments/stripe/webhook` | Stripe signed webhook; raw body, signature verified; public provider endpoint. |
+### Assignment compatibility aliases
 
-### Patient endpoints (Bearer token, `patient` role)
+The brief names literal unversioned challenge paths. These aliases are supported by rewriting to the same canonical `/api/v1` handlers, so they share the same JWT/RBAC middleware, rate limits, validation, and behavior:
 
-| Area | Method & path |
+| Assignment route | Canonical route |
 |---|---|
-| Appointments | `POST /appointments`, `GET /appointments`, `GET /appointments/:appointmentId`, `POST /appointments/:appointmentId/cancel`, `POST /appointments/:appointmentId/reschedule` |
-| Clinical records | `POST /clinical-records`, `GET /clinical-records`, `GET /clinical-records/:recordId` |
-| Prescriptions | `GET /prescriptions`, `GET /prescriptions/:prescriptionId` |
-| Consultation notes | `GET /consultation-notes`, `GET /consultation-notes/:noteId`, `GET /consultation-notes/:noteId/download` |
-| Payments | `POST /payments/initiate`, `GET /payments/appointments/:appointmentId`, `GET /payments/:paymentId` |
-| Reviews | `POST /reviews`, `GET /reviews/me`, `GET /reviews/me/:reviewId`, `DELETE /reviews/:reviewId` |
-| Favorites | `POST /favorites`, `GET /favorites`, `DELETE /favorites/:targetType/:targetId` |
-| Medical documents | `POST /documents`, `GET /documents`, `DELETE /documents/:documentId` (patient-only); `GET /documents/:documentId` and `GET /documents/:documentId/download` also allow `operator` |
-| AI assistant | `POST /ai/conversations`, `GET /ai/conversations`, `GET /ai/conversations/:conversationId`, `POST /ai/conversations/:conversationId/messages` |
+| `GET /api/analytics/operator` | `GET /api/v1/analytics/operator` |
+| `/api/appointments` | `/api/v1/appointments` |
+| `/api/slots` | `/api/v1/slots` |
+| `/api/admin/*` | `/api/v1/admin/*` |
 
-### Shared support-ticket endpoints (Bearer token, `patient` or `operator` role)
-
-| Area | Method & path | Notes |
-|---|---|---|
-| Support tickets | `POST /support-tickets`, `GET /support-tickets`, `GET /support-tickets/:ticketId`, `POST /support-tickets/:ticketId/messages` | Only the ticket owner can read or post; admins use the separate `/admin/support-tickets` routes. |
-
-### Notification endpoints (Bearer token, any authenticated role)
-
-| Area | Method & path | Notes |
-|---|---|---|
-| Notifications | `GET /notifications`, `GET /notifications/unread-count`, `POST /notifications/read-all`, `GET /notifications/:notificationId`, `PATCH /notifications/:notificationId/read` | Each authenticated user (`patient`, `operator`, or `admin`) can access only its own notifications. |
-
-### Profile image upload (Bearer token, any authenticated role)
-
-| Area | Method & path | Notes |
-|---|---|---|
-| Image upload | `POST /uploads/profile-image` | JSON `{ mimeType, contentBase64 }` with `image/jpeg`, `image/png`, or `image/webp`, maximum 5 MB. The server uploads to ImgBB with `IMGBB_API_KEY`, persists the returned URL as the user's avatar, and returns only `{ avatarUrl }`. Storage references and the API key are never returned. |
-
-### Operator endpoints (Bearer token, `operator` role)
-
-| Area | Method & path (mounted under `/operators/me` unless noted) |
-|---|---|
-| Profile | `GET /`, `PATCH /`, `PUT /clinics/:clinicId`, `DELETE /clinics/:clinicId`, `GET /public-profile` |
-| Scheduling | `GET /availability-rules`, `POST /availability-rules`, `PATCH /availability-rules/:ruleId`, `DELETE /availability-rules/:ruleId`, `GET /slots`, `POST /slots`, `PATCH /slots/:slotId`, `PATCH /slots/:slotId/status`, `DELETE /slots/:slotId` |
-| Verification documents | `POST /verification-documents`, `GET /verification-documents`, `GET /verification-documents/:documentId`, `DELETE /verification-documents/:documentId` |
-| Appointments | `GET /appointments/queue`, `GET /appointments`, `GET /appointments/:appointmentId`, `POST /appointments/:appointmentId/start`, `POST /appointments/:appointmentId/complete`, `PATCH /appointments/:appointmentId/attendance`, `POST /appointments/:appointmentId/pay-at-clinic`, `POST /appointments/:appointmentId/cancel` |
-| Clinical records | `GET /patients/:patientId/clinical-records`, `POST /patients/:patientId/clinical-records`, `GET /clinical-records/:recordId` |
-| Prescriptions | `POST /appointments/:appointmentId/prescriptions`, `GET /prescriptions`, `GET /prescriptions/:prescriptionId` |
-| Consultation notes | `POST /appointments/:appointmentId/consultation-notes`, `PATCH /consultation-notes/:noteId`, `GET /consultation-notes`, `GET /consultation-notes/:noteId`, `GET /consultation-notes/:noteId/download` |
-| Analytics | `GET /api/v1/analytics/operator` (compatibility alias: `GET /api/analytics/operator`) |
-
-### Admin endpoints (Bearer token, `admin` role)
-
-| Area | Method & path |
-|---|---|
-| Operators | `GET /admin/operators`, `GET /admin/operators/:operatorId`, `PATCH /admin/operators/:operatorId/verification`, `POST /admin/operators/:operatorId/suspend`, `POST /admin/operators/:operatorId/reactivate`, `GET /admin/operators/:operatorId/audit-history` |
-| Verification documents | `GET /admin/operators/:operatorId/verification-documents`, `GET /admin/verification-documents/:documentId`, `GET /admin/verification-documents/:documentId/download` |
-| Refunds | `POST /admin/refunds`, `GET /admin/refunds/payment/:paymentId`, `GET /admin/refunds/:refundId` |
-| Reviews | `GET /admin/reviews`, `PATCH /admin/reviews/:reviewId/moderate` |
-| Support | `GET /admin/support-tickets`, `GET /admin/support-tickets/:ticketId`, `PATCH /admin/support-tickets/:ticketId`, `POST /admin/support-tickets/:ticketId/messages` |
-| Accounts | `GET /admin/accounts`, `GET /admin/accounts/:userId`, `POST /admin/accounts/:userId/suspend`, `POST /admin/accounts/:userId/reactivate`, `PATCH /admin/accounts/:userId/role`, `POST /admin/accounts/:userId/revoke-sessions` |
-| Audit logs | `GET /admin/audit-logs`, `GET /admin/audit-logs/:auditId`, `POST /admin/audit-logs/:auditId/corrections` |
-| Analytics | `GET /admin/analytics` |
-| Transactions | `GET /admin/transactions` (query: `status`, `from`, `to`, `page`, `limit`) |
-
-> Request/response body schemas, validation rules, and error codes are defined in `src/validation/` and the service/DTO modules. This overview lists routes; it is not a substitute for those schemas.
-
-**Profile, verification-document, and scheduling contracts**
-
-- `PATCH /api/v1/auth/me` and `PATCH /api/v1/operators/me` accept only allowlisted fields; `null` clears optional values. Ownership always comes from the access token, never from a body id.
-- Verification documents are private: uploads (PDF/JPEG/PNG/WebP, maximum 2 MB) return safe metadata only, never storage keys or URLs. Operators can list, read, and delete only their own active documents; deletion returns `409 VERIFICATION_DOCUMENT_IN_USE` once a verification decision references the document. Admins inspect metadata through the admin routes and download bytes as audited `no-store` attachments.
-- `PATCH /api/v1/admin/operators/:operatorId/verification` accepts unique `verificationDocumentIds`. Every id must exist, be active, and belong to that operator; valid ids are stored on the sensitive `OperatorProfile.verificationDocumentIds` field and are never returned in DTOs.
-- `PATCH /api/v1/operators/me/slots/:slotId` accepts `startsAt`, `endsAt`, `mode`, `clinicId`, `feePoisha`, and `status`. Time changes are re-validated against the slot's availability rule, clinic changes must reference an associated clinic, and overlapping intervals are rejected with `409 SLOT_OVERLAP`. `DELETE /api/v1/operators/me/slots/:slotId` removes only `available`/`cancelled` slots; held or booked slots return `409 SLOT_NOT_MODIFIABLE`.
-
-**Clinical workflow contracts**
-
-- Attendance is persisted on the appointment (`not_marked` | `present` | `absent`) and marked only by the owning operator through `PATCH /operators/me/appointments/:appointmentId/attendance`. It is never derived from appointment status, and the queue returns the stored value across progress transitions.
-- Clinical records accept `recordType` `medical_history` or `symptom_log` (symptom logs require symptoms; severity is symptom-log only) and an optional `appointmentId` that must belong to the patient (and to the operator when operator-authored). Patients read only their own records; an operator needs a non-cancelled appointment relationship with the patient.
-- Prescriptions are issued only by the owning operator for `in_progress`/`completed` appointments. Patient, operator, clinic, and department are copied from the appointment; other statuses return `409 PRESCRIPTION_NOT_ALLOWED`. Patients retrieve only their own prescriptions and operators only those they issued.
-- Consultation notes are limited to one per appointment, created for `in_progress`/`completed` appointments and updated only by the owning operator. Duplicate creation returns `409 CONSULTATION_NOTE_ALREADY_EXISTS`; downloads are audited plain-text attachments (`no-store`, `nosniff`) available only to the recorded patient and operator.
-
-**Payment contracts**
-
-- `PaymentDto` keeps the persisted lifecycle `status` and adds `settlementStatus` (`paid` for `paid`/`partially_refunded`/`refunded`, otherwise `unpaid`), `transactionId` (`tranId` or `null`), and `bookingReference` (the appointment id).
-- Stripe Checkout return URLs are UI redirects only. Appointment confirmation happens exclusively from a signature-verified webhook whose transaction, booking reference, amount, and currency match the stored payment.
-- Webhook handling is idempotent: duplicate paid events return `already-paid`/`confirmed`, duplicate terminal failure or expiry events return their already-* outcome, and late events after a terminal state are ignored without reviving the payment or appointment.
-- Initiation and pay-at-clinic collection are protected by `IdempotencyRecord`; retries reuse the pending payment/checkout session instead of creating a second charge.
-
-**Analytics and transaction audit contracts**
-
-- `GET /api/v1/analytics/operator` and `GET /api/v1/admin/analytics` return `{ success: true, data: { analytics } }`. Operator analytics includes `collections` (gross/online/pay-at-clinic/refunds/net), `appointments.byBookingMonth`, `appointments.byCompletedMonth`, and `rating` (approved reviews for completed appointments only). Admin analytics includes `revenue` (same net calculation across the platform), `users` (total/active/suspended/byRole), `appointments.active`, and `topDepartments` (top 5 by volume).
-- `GET /api/v1/admin/transactions` returns `{ success: true, data: { items, pagination } }`, newest first. Optional query filters: `status` (a payment status), `from` and `to` (inclusive `YYYY-MM-DD` calendar dates in `Asia/Dhaka` applied to `createdAt`), `page` (default `1`), and `limit` (default `20`, max `100`). Each item is a safe payment presentation with `transactionId` (`tranId` or `null`) and `bookingReference` (the appointment ID); provider secrets, card data, and raw gateway payloads are never returned.
+Public slot discovery (`GET /api/v1/slots` and its `/api/slots` alias) is intentionally unauthenticated; operator slot management and admin routes require JWT authentication with the appropriate role. Protected routes reject missing/invalid tokens with 401 and unauthorized roles with 403.
 
 ---
 
-## Database and Models
+## Database, Bootstrap, and Safety
 
-MongoDB collections are registered through explicit names in `src/models/shared/collectionNames.ts` (23 models):
+### Database and index setup
 
-`users`, `operator_profiles`, `clinics`, `departments`, `availability_rules`, `slots`, `schedule_locks`, `appointments`, `payments`, `refunds`, `reviews`, `favorites`, `notifications`, `support_tickets`, `medical_documents`, `verification_documents`, `clinical_records`, `prescriptions`, `consultation_notes`, `refresh_sessions`, `ai_conversations`, `audit_logs`, `idempotency_records`.
+- Use a MongoDB replica set (for example MongoDB Atlas). `connectDatabase` applies `MONGODB_DB_NAME` consistently across the API and every CLI; multi-document transactions and the readiness probe require a writable replica-set primary.
+- Apply schema indexes with the reviewed manual workflow from `server/` using the authorized target environment: `npm run indexes:plan` (read-only), `npm run indexes:apply` (creates only missing declared indexes after safety checks), and `npm run indexes:verify` (read-only gate; must exit `0`). Production startup never creates or drops indexes. See `INDEX_MIGRATION_RUNBOOK.md` for the full procedure and duplicate/conflict handling.
+- Bootstrap departments only when needed with `npm run departments:bootstrap` (read-only plan) and `npm run departments:bootstrap:apply` (creates only missing departments). Bootstrap the first admin with the explicit opt-in `ADMIN_BOOTSTRAP_ENABLED=true` plus `ADMIN_BOOTSTRAP_*` values via `npm run bootstrap:admin`; remove those values after the one-time run.
+- `npm run seed` inserts synthetic fixture data and is blocked in production; seeded users are not credential-bearing login accounts. It is not a substitute for real operator/patient provisioning or admin bootstrap.
+- Never run production writes, index changes, or bootstrap commands without explicit authorization. Never commit `.env` or real credentials. Only `.env.example` is tracked.
 
-Conventions:
+### Application safety notes
 
-- **Timestamps:** stored as UTC `Date` values; display timezone conversion belongs to the presentation layer.
-- **Money:** non-negative safe integers in **poisha**; currency **BDT** (`POISHA_PER_TAKA = 100`). Floating-point arithmetic is not used for money.
-- **Sensitive fields:** declared sensitive paths (password hashes, refresh token hashes, storage keys, private document messages, etc.) are `select: false` and stripped from `toJSON()`/`toObject()`; services also use explicit DTO allowlists.
-- **Indexes:** declared explicitly on schemas (75 indexes across 23 models, including unique/partial/sparse constraints and one refresh-session TTL index). `autoIndex` is disabled in production; create production indexes through the reviewed manual bootstrap in [`INDEX_MIGRATION_RUNBOOK.md`](./INDEX_MIGRATION_RUNBOOK.md) (`npm run indexes:plan`, `indexes:verify`, `indexes:apply`) before deploying matching code. The bootstrap only creates missing indexes, never drops/rebuilds existing indexes, and blocks without changes on definition conflicts or duplicate data. Development/test may auto-create indexes via the shared index policy.
-- **Transactions:** `withTransaction` in `src/config/database.ts` requires a connected replica set and applies bounded retries only for MongoDB's `TransientTransactionError` (whole callback with a fresh session) and `UnknownTransactionCommitResult` (commit retry only on the same session); validation, duplicate-key, and business errors are not retried. Callbacks are database-only and must be safe to rerun; external Stripe operations stay outside transaction callbacks.
-- **Idempotency retention:** `idempotency_records` has no TTL/expiry field. Records are intentionally retained indefinitely for now (PAY-006 decision) because they protect financial/booking replay and conflict decisions; no automatic cleanup is enabled. Payment initiation, pay-at-clinic, appointment create, and appointment reschedule use separate scopes; refunds use the separate `refunds.idempotencyKey` unique index.
-- **Seed data:** the synthetic seed CLI inserts 16 deterministic fixtures across 6 models (`departments`, `clinics`, `users`, `operator_profiles`, `availability_rules`, `slots`) using insert-only `$setOnInsert` upserts. Seeded users use `@caresync.example` emails and have no credentials, so they cannot log in. Seeding is blocked in production and requires `SEED_ENABLED=true`.
+- Models/repositories cover users, operator profiles, departments, clinics, availability rules, slots, appointments, payments, refunds, reviews, favorites, notifications, support tickets, medical documents, verification documents, audit logs, and AI conversations.
+- Appointment booking uses a MongoDB transaction and schedule lock/idempotency logic to reject colliding or double-booked slots cleanly (409-style conflicts). Production MongoDB must be a replica set.
+- Admin, department, and index setup are explicit one-time/opt-in commands, never automatic on server startup. Use approved non-production data for local testing and do not run production writes from this repository without explicit authorization.
 
 ---
 
-## Synthetic Seed and Admin Bootstrap
-
-### Synthetic seed (`npm run seed`)
-
-- Manual CLI only; never imported by server startup or tests.
-- Requires `NODE_ENV=development` or `test`, `SEED_ENABLED=true`, and a valid `MONGODB_URI`.
-- `NODE_ENV=production` is always refused.
-- Inserts missing deterministic synthetic fixtures; never deletes or modifies existing records.
-- Never point it at production, shared staging, or real patient data. Use a disposable local/development database.
+## Testing
 
 ```powershell
-# PowerShell (set only for the authorized seed run)
-$env:NODE_ENV = "development"
-$env:SEED_ENABLED = "true"
-$env:MONGODB_URI = "mongodb://127.0.0.1:27017/caresync_local_dev"
-npm run seed
-Remove-Item Env:SEED_ENABLED
+npm run typecheck
+npm run lint
+npm test
+npm run build
 ```
 
-### Admin bootstrap (`npm run bootstrap:admin`)
-
-- No admin is ever created automatically at startup, import, seed, or test setup.
-- Manual CLI only; requires `ADMIN_BOOTSTRAP_ENABLED=true`, a valid `ADMIN_BOOTSTRAP_EMAIL`, a policy-compliant `ADMIN_BOOTSTRAP_PASSWORD`, and optional `ADMIN_BOOTSTRAP_NAME` (default `CareSync Administrator`).
-- Refuses if any admin already exists or if the email already belongs to any account; never promotes an existing account.
-- Clear the bootstrap env values after use; the CLI never prints email, password, or hash.
-- This is a provisional fail-closed provisioning mechanism; final production admin credential policy remains unresolved.
-
-### Initial department configuration (`npm run departments:bootstrap`)
-
-- Manual CLI only; never imported by server startup or tests.
-- Requires `DEPARTMENTS_BOOTSTRAP_ENABLED=true` and a valid `MONGODB_URI`.
-- The default command is a **read-only plan**. `npm run departments:bootstrap:apply` creates the six real platform departments (Cardiology, Neurology, Pediatrics, Dermatology, Orthopedics, General Medicine) only when they are missing.
-- Idempotent and non-destructive: existing slugs are preserved even if an Admin renamed the department; a desired name already owned by a different slug aborts before any write. Admin edits are never overwritten.
-- Never runs automatically at startup, deploy, or test. Production requires a deliberate manual `--apply` run with the flag set.
-
-```powershell
-# PowerShell (set only for the authorized run)
-$env:DEPARTMENTS_BOOTSTRAP_ENABLED = "true"
-$env:MONGODB_URI = "mongodb://127.0.0.1:27017/caresync_local_dev"
-npm run departments:bootstrap        # read-only plan
-npm run departments:bootstrap:apply  # create missing departments
-Remove-Item Env:DEPARTMENTS_BOOTSTRAP_ENABLED
-```
-
----
-
-## Deployment Instructions
-
-A GitHub Actions CI workflow (`.github/workflows/ci.yml`) and a secret-free Render blueprint (`render.yaml`) are included. No Dockerfile exists and no live deployment has been performed or verified.
-
-Generic deployment checklist for the API:
-
-1. **Provision MongoDB** with a replica-set deployment (for example MongoDB Atlas) and a dedicated database/user. Do not reuse the local development database.
-2. **Set production environment variables** in the hosting provider's secret manager:
-   - `NODE_ENV=production`
-   - `PORT` (as required by the host)
-   - `MONGODB_URI`
-   - `MONGODB_DB_NAME=caresync` (same value for the API, every CLI and every cron/worker)
-   - `JWT_ACCESS_SECRET` and `AUTH_COOKIE_SECRET` (different, at least 32 random characters each)
-   - `CORS_ORIGINS` — explicit HTTPS origin(s) of the deployed client (required in production; wildcards rejected)
-   - `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (Stripe Test Mode for staging/testing; do not use live keys unless explicitly approved)
-   - `STRIPE_CHECKOUT_SUCCESS_URL`, `STRIPE_CHECKOUT_CANCEL_URL` — deployed client return URLs
-   - `STRIPE_PUBLISHABLE_KEY` if desired for a future client payment UI
-   - `IMGBB_API_KEY` for profile-image uploads (server-only; the endpoint fails closed without it)
-   - `AI_API_KEY` and `AI_MODEL` (server-only) plus optional `AI_BASE_URL` / `AI_REQUEST_TIMEOUT_MS` for the AI health assistant
-   - Optionally the full Google OAuth trio `GOOGLE_OAUTH_CLIENT_ID` + `GOOGLE_OAUTH_CLIENT_SECRET` + `GOOGLE_OAUTH_REDIRECT_URI` (configure together; redirect must end at `/api/v1/auth/google/callback`)
-   - Never set `SEED_ENABLED=true` in production (production seeding is always refused)
-3. **Build and start:** `npm ci`, `npm run build`, then `npm start` (runs `node dist/server.js`) under Node.js `>=24`.
-4. **HTTPS/TLS:** terminate TLS at the hosting platform/proxy. Production cookies are `Secure`; refresh/CSRF cookies are `SameSite=Strict`, so the deployed client and API must be same-site (for example sibling subdomains) for browser cookie flows to work.
-5. **Stripe webhook:** register `https://<api-domain>/api/v1/payments/stripe/webhook` and set `STRIPE_WEBHOOK_SECRET` from Stripe. Ensure the proxy does not parse or alter the raw request body before it reaches the route.
-6. **Indexes (before deploying matching code):** production `autoIndex` is disabled and application startup never creates indexes. With `MONGODB_URI` set for the authorized target database, run `npm run indexes:plan`, review missing indexes/conflicts/duplicate blockers, run `npm run indexes:apply` during a reviewed window, then run `npm run indexes:verify` and confirm exit `0`. The apply step only creates missing indexes, never drops/rebuilds existing ones, and refuses to change anything on conflicts or duplicate data. Follow the full procedure, unique-index assumptions, and rollback guidance in [`INDEX_MIGRATION_RUNBOOK.md`](./INDEX_MIGRATION_RUNBOOK.md).
-7. **Departments (before operator registration):** with the target `MONGODB_URI` and `DEPARTMENTS_BOOTSTRAP_ENABLED=true`, run `npm run departments:bootstrap` to review the read-only plan, then `npm run departments:bootstrap:apply` to create the six platform departments, then unset the flag. The command is idempotent and never overwrites Admin edits.
-8. **Admin provisioning:** run `npm run bootstrap:admin` once against the target database with one-time env values, then remove those values. Resolve the production admin-provisioning policy before going live.
-9. **Rate limiting/proxy:** the current limiter uses an in-memory store and there is no `trust proxy` configuration yet. Configure a shared store and trusted proxy settings before relying on it behind multiple replicas/proxies.
-10. **Post-deploy checks:** verify `GET https://<api-domain>/api/v1/health`, CORS from the client origin, cookie attributes, and Stripe webhook signature handling.
-
----
-
-## Live URLs
-
-| Environment | API base URL | Status |
-|---|---|---|
-| Local development | `http://localhost:5000/api/v1` | Verified local default |
-| Production / staging | `https://<api-domain>/api/v1` | **Placeholder — not deployed/verified yet** |
-
-No production or staging URL exists in the repository. Do not treat any placeholder as a live deployment.
+The suite contains unit, HTTP, and Mongoose-focused tests using synthetic fixtures, in-memory repositories, and isolated test adapters. Standard tests do not require real external-service credentials, a production database, or real payments. Real Stripe webhooks, Google OAuth consent, ImgBB uploads, AI-provider calls, production MongoDB transactions/indexes, and deployed browser behavior remain integration checks that must be run separately. Current executed results should be taken from the actual commands run in the tree being verified rather than hard-coded into this README.
 
 ---
 
 ## Test Credentials
 
-No verified test accounts or credentials are committed or pre-provisioned. The synthetic seed creates credential-free users that intentionally cannot log in. Do not use real patient data or real credentials.
+**Status: NEEDS VERIFICATION.** No credential below has been verified against the live deployment during local source/documentation work. Real credentials are never committed to this repository.
 
-| Role | Status | Safe local placeholder / creation path |
-|---|---|---|
-| Admin | **Not provisioned — placeholder only** | Run `npm run bootstrap:admin` once against a disposable local/test database with one-time `ADMIN_BOOTSTRAP_*` env values. Placeholder email: `admin@caresync.example`; set a unique local password locally (8–256 chars, upper/lower/symbol). Never commit the password. |
-| Operator | **Not pre-seeded with credentials — placeholder only** | Configure departments first (`npm run departments:bootstrap:apply`), then register through `POST /api/v1/auth/register/operator` on a local server with synthetic details (registration requires an existing active department ObjectId). Placeholder email: `operator@caresync.example`; set a unique local password locally. |
-| Patient | **Not pre-seeded with credentials — placeholder only** | Register through `POST /api/v1/auth/register/patient` on a local server with synthetic details. Placeholder email: `patient@caresync.example`; set a unique local password locally. |
+| Role | Email | Password | Status |
+|---|---|---|---|
+| Admin | [Configure a verified admin email locally] | [Configure a secure admin password locally] | Not working test credentials. Create a real admin account only through the documented secure bootstrap process. |
+| Operator / Doctor | `<operator-email>` | `<operator-password>` | **Placeholder — supply after authorized provisioning.** Create through the operator registration flow and approve/verify the operator in the target environment; no operator login account is seeded by this repository. |
+| Patient | `<patient-email>` | `<patient-password>` | **Placeholder — supply after authorized provisioning.** Create through the patient registration flow or an authorized operator workflow in the target environment. |
 
-All listed emails/passwords are clearly marked placeholders and are **not** created or verified accounts. Replace them with disposable local test values only when running against an authorized local/test database.
+Do not treat placeholder or unverified credentials as working. Never invent credentials or commit real `.env` secrets.
 
 ---
 
-## Known Limitations and Deferred Work
+## Known Limitations and Remaining Work
 
-- **Google OAuth:** the real token/userinfo provider, PKCE/state flow, callback-path validation, and safe account linking are implemented, but they require real Google credentials and a configured redirect URI; no live Google consent flow was exercised in the test suite (the provider HTTP client is mocked).
-- **AI provider:** the real OpenAI-compatible provider requires `AI_API_KEY` and `AI_MODEL`; without them the assistant fails closed. No live LLM call was made in the test suite (the HTTP client is mocked). External-provider privacy approval defaults to true in the app wiring for this authorized integration and can be disabled.
-- **Private document storage:** MongoDB GridFS keeps medical and verification document bytes durable inside the application database. No external object storage, customer-managed encryption, malware scanning, or approved retention policy is configured.
-- **Image uploads / ImgBB:** the ImgBB adapter is implemented, but it requires a real `IMGBB_API_KEY`; without one `POST /uploads/profile-image` fails closed. Uploaded profile image URLs are public by design. No live upload was performed in the test suite (the HTTP client is mocked).
-- **Clinical workflow UI:** the attendance, clinical-record, prescription, and consultation-note APIs are backend-only; no dashboard pages exist in this repository yet.
-- **Email/SMS/push delivery:** notifications are in-app only; no external delivery channels.
-- **Deployment hardening:** no Dockerfile/platform manifest, no shared rate-limit store, no `trust proxy` configuration, and no live deployment verification yet.
-- **Database index rollout / retention:** no production or shared MongoDB was inspected, migrated, or verified in P3-T4; production index state must be confirmed with the runbook commands. Idempotency records have no retention window/cleanup yet, and payment/refund reconciliation, scheduler invocation, and remaining P3 findings are tracked separately.
-- **Other deferred workflows:** email verification, password reset/change, clinic verification/admin management, real refund approval policy, legal audit retention, and final production admin-provisioning policy remain unresolved/deferred.
-- **Environment audit note:** the local git-ignored `server/.env` still contains legacy keys that current source does not read (listed above). They were not deleted or printed in this documentation pass; supported configuration is exactly the table in this README and `server/.env.example`.
+- Live Vercel/Render deployment, direct-route reload behavior, CORS, and refresh-persistent auth must be verified after hosting configuration; they are not proven by this repository's local tests.
+- Production render origin and hosting environment variables are not stored here; configure `API_PROXY_TARGET` on Vercel and the corresponding Server environment variables on Render.
+- Google OAuth, Stripe Test Mode, ImgBB, AI-provider calls, and production MongoDB transactions/indexes require configured external accounts and a live database; verify them end to end before claiming PASS.
+- Explanation video, verified live demo credentials, official social/X URL, and verified support hotline/email remain manual deliverables/user inputs.
+- Optional features not implemented: persistent dark/light theme toggle, downloadable PDF consultation invoice, saved-specialists/wishlist UI. Stripe is implemented in place of SSLCommerz.
