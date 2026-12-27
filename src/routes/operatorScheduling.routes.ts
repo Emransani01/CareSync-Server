@@ -1,4 +1,4 @@
-import { Router, type Request } from "express";
+import { Router, type Request, type RequestHandler } from "express";
 
 import type { AuthService } from "../auth/authService.js";
 import type { AuthConfig } from "../config/auth.js";
@@ -12,6 +12,7 @@ export interface OperatorSchedulingRouterDependencies {
   authService: AuthService;
   config: AuthConfig;
   schedulingService: SchedulingService;
+  requireVerifiedOperator: RequestHandler;
 }
 
 function authContext(request: Request) {
