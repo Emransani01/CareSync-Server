@@ -1,4 +1,4 @@
-import type { Server } from "node:http";
+﻿import type { Server } from "node:http";
 
 import { Types } from "mongoose";
 import { afterEach, describe, expect, it } from "vitest";
@@ -42,6 +42,7 @@ afterEach(async () => {
 interface TestContext {
   baseUrl: string;
   authRepository: InMemoryAuthRepository;
+  operatorRepository: InMemoryOperatorRepository;
   schedulingRepository: InMemorySchedulingRepository;
   lockService: ScheduleLockService;
   authService: AuthService;
@@ -95,6 +96,7 @@ async function startTestApp(): Promise<TestContext> {
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     authRepository,
+    operatorRepository,
     schedulingRepository,
     lockService,
     authService,
@@ -159,11 +161,18 @@ async function seedOperator(
     role: "operator",
     status: input.status ?? "active",
   });
+  const verificationStatus = input.verificationStatus ?? "verified";
   context.schedulingRepository.addProfile({
     userId: user.id,
     departmentId,
     clinicIds: [clinicId],
-    verificationStatus: input.verificationStatus ?? "verified",
+    verificationStatus,
+  });
+  context.operatorRepository.addProfile({
+    userId: user.id,
+    departmentId,
+    clinicIds: [clinicId],
+    verificationStatus,
   });
   return {
     ...user,
@@ -262,6 +271,48 @@ describe("scheduling HTTP endpoints", () => {
       { token: admin.token, body: {} },
     );
     expectError(asAdmin, 403, "AUTH_FORBIDDEN");
+  });
+
+  it("blocks unverified and profile-less operators at the scheduling router middleware", async () => {
+    const context = await startTestApp();
+    const pending = await seedOperator(context, { verificationStatus: "pending" });
+    const rejected = await seedOperator(context, { verificationStatus: "rejected" });
+    const suspended = await seedOperator(context);
+    context.authRepository.setUserStatus(suspended.id, "suspended");
+    const noProfile = await seedUser(context, "operator");
+
+    for (const operator of [pending, rejected]) {
+      for (const [method, path] of [
+        ["GET", "/api/v1/operators/me/availability-rules"],
+        ["POST", "/api/v1/operators/me/availability-rules"],
+        ["GET", "/api/v1/operators/me/slots"],
+        ["POST", "/api/v1/operators/me/slots"],
+      ] as const) {
+        expectError(
+          await request(context.baseUrl, method, path, {
+            token: operator.token,
+            ...(method === "POST" ? { body: {} } : {}),
+          }),
+          403,
+          "OPERATOR_NOT_VERIFIED",
+        );
+      }
+    }
+
+    expectError(
+      await request(context.baseUrl, "GET", "/api/v1/operators/me/slots", {
+        token: noProfile.token,
+      }),
+      404,
+      "OPERATOR_PROFILE_NOT_FOUND",
+    );
+    expectError(
+      await request(context.baseUrl, "GET", "/api/v1/operators/me/slots", {
+        token: suspended.token,
+      }),
+      403,
+      "AUTH_ACCOUNT_SUSPENDED",
+    );
   });
 
   it("manages availability rules through HTTP with ownership hiding and validation", async () => {
@@ -759,3 +810,4 @@ describe("scheduling HTTP endpoints", () => {
     expectError(hiddenDetail, 404, "RESOURCE_NOT_FOUND");
   });
 });
+

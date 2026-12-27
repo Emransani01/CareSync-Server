@@ -28,11 +28,16 @@ function authContext(request: Request) {
 export function createOperatorSchedulingRouter(
   dependencies: OperatorSchedulingRouterDependencies,
 ): Router {
-  const { authService, config, schedulingService } = dependencies;
+  const {
+    authService,
+    config,
+    schedulingService,
+    requireVerifiedOperator,
+  } = dependencies;
   const router = Router();
   const authenticate = createAuthenticateMiddleware({ authService, config });
 
-  router.use(authenticate, requireRole("operator"));
+  router.use(authenticate, requireRole("operator"), requireVerifiedOperator);
 
   router.get(
     "/availability-rules",

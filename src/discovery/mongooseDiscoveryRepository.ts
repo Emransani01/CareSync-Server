@@ -149,7 +149,7 @@ async function loadDepartmentSummaries(
     return new Map();
   }
 
-  const rows = (await Department.find({ _id: { $in: ids } })
+  const rows = (await Department.find({ _id: { $in: ids }, isActive: true })
     .select({ name: 1, slug: 1, icon: 1 })
     .lean()
     .exec()) as unknown as DepartmentLeanRow[];

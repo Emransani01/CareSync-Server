@@ -71,6 +71,9 @@ export interface AppointmentBookingContext {
     departmentId: string;
     clinicIds: string[];
     verificationStatus: VerificationStatus;
+    directoryRecordType: "demo" | "real";
+    directoryReviewStatus: "not_required" | "pending" | "approved" | "rejected";
+    directoryApprovalExpiresAt?: Date;
   } | null;
   clinic: {
     id: string;

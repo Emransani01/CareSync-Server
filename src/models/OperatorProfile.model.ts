@@ -131,6 +131,7 @@ export interface OperatorProfileFields {
   directoryReviewHistory: OperatorDirectoryReviewEntry[];
   profileProvenance: OperatorProfileProvenanceEntry[];
   clinicIds: Types.ObjectId[];
+  bookingEligibilityVersion: number;
   verificationStatus: VerificationStatus;
   verificationSubmittedAt?: Date;
   /** Persisted reason shown to the operator after a rejection. */
@@ -377,6 +378,15 @@ const operatorProfileSchema = new Schema<OperatorProfileFields>(
     clinicIds: {
       type: [{ type: Schema.Types.ObjectId, ref: "Clinic" }],
       default: [],
+    },
+    bookingEligibilityVersion: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: {
+        validator: Number.isInteger,
+        message: "bookingEligibilityVersion must be an integer",
+      },
     },
     verificationStatus: {
       type: String,

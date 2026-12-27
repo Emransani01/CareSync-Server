@@ -297,12 +297,14 @@ async function createDepartment(input: {
   slug: string;
   description?: string;
   icon?: string;
+  isActive?: boolean;
   createdAt?: Date;
 }): Promise<Types.ObjectId> {
   const createdAt = input.createdAt;
   const doc = new Department({
     name: input.name,
     slug: input.slug,
+    isActive: input.isActive ?? true,
     ...(input.description !== undefined
       ? { description: input.description }
       : {}),
@@ -425,6 +427,7 @@ async function createOperator(input: {
   qualifications?: string[];
   experienceYears?: number;
   avatarUrl?: string;
+  specialtyDepartmentIds?: Types.ObjectId[];
   createdAt?: Date;
 }): Promise<Types.ObjectId> {
   const next = ++sequence;
@@ -450,6 +453,7 @@ async function createOperator(input: {
       ? { experienceYears: input.experienceYears }
       : {}),
     departmentId: input.departmentId,
+    specialtyDepartmentIds: input.specialtyDepartmentIds ?? [],
     clinicIds: input.clinicIds ?? [],
     verificationStatus,
     ...(verificationStatus === "verified"
@@ -1146,6 +1150,82 @@ describe("Mongoose discovery repository integration", () => {
       expect(idsOf(descSecond)).toEqual([
         tieLowId.toHexString(),
         alphaId.toHexString(),
+      ]);
+    });
+
+    it("omits inactive and missing departments from operator enrichment consistently with public departments", async () => {
+      const activeDepartment = await createDepartment({
+        name: "Cardiology",
+        slug: "cardiology",
+        icon: "heart",
+        isActive: true,
+      });
+      const inactiveDepartment = await createDepartment({
+        name: "Neurology",
+        slug: "neurology",
+        icon: "brain",
+        isActive: false,
+      });
+      const missingDepartmentId = new Types.ObjectId();
+      const clinic = await createClinic({
+        name: "Dhaka Verified Clinic",
+        slug: "dhaka-verified-clinic",
+        city: "Dhaka",
+        departmentIds: [activeDepartment, inactiveDepartment],
+      });
+
+      const activeOperatorId = await createOperator({
+        name: "Doctor Active Department",
+        departmentId: activeDepartment,
+        specialtyDepartmentIds: [
+          inactiveDepartment,
+          missingDepartmentId,
+        ],
+        clinicIds: [clinic],
+      });
+      const inactiveOperatorId = await createOperator({
+        name: "Doctor Inactive Department",
+        departmentId: inactiveDepartment,
+        clinicIds: [clinic],
+      });
+
+      const list = expectListSuccess<PublicOperatorListItemDto>(
+        await get("/api/v1/operators?page=1&limit=10"),
+      );
+      expect(list.data.pagination.totalItems).toBe(2);
+      const activeItem = list.data.items.find(
+        (item) => item.id === activeOperatorId.toHexString(),
+      );
+      const inactiveItem = list.data.items.find(
+        (item) => item.id === inactiveOperatorId.toHexString(),
+      );
+
+      expect(activeItem?.department).toEqual({
+        id: activeDepartment.toHexString(),
+        name: "Cardiology",
+        slug: "cardiology",
+        icon: "heart",
+      });
+      expect(activeItem?.specialties).toEqual([
+        {
+          id: activeDepartment.toHexString(),
+          name: "Cardiology",
+          slug: "cardiology",
+          icon: "heart",
+        },
+      ]);
+      expect(inactiveItem?.department).toBeNull();
+      expect(inactiveItem?.specialties).toEqual([]);
+
+      const detail = await getOperatorDetail(activeOperatorId.toHexString());
+      expect(detail.department).toEqual(activeItem?.department);
+      expect(detail.specialties).toEqual(activeItem?.specialties);
+
+      const departments = expectListSuccess<PublicDepartmentListItemDto>(
+        await get("/api/v1/departments"),
+      );
+      expect(departments.data.items.map((item) => item.id)).toEqual([
+        activeDepartment.toHexString(),
       ]);
     });
   });

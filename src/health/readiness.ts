@@ -1,5 +1,5 @@
 import {
-  getDatabaseConnectionState,
+  getConfirmedDatabaseConnectionState,
   getDatabaseTopology,
   type DatabaseConnectionState,
   type DatabaseTopologyReadiness,
@@ -51,7 +51,7 @@ async function probeIndexes(): Promise<IndexReadinessSummary> {
  * duplicate-data blockers. Index verification is strictly read-only.
  */
 export async function getHealthReadiness(): Promise<HealthReadinessSnapshot> {
-  const database = getDatabaseConnectionState();
+  const database = await getConfirmedDatabaseConnectionState();
   if (database !== "connected") {
     return {
       database,

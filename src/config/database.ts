@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
+
 import mongoose, { type ClientSession, type Connection } from "mongoose";
 
 import { AppError } from "../utils/appError.js";
+import { logger } from "../utils/logger.js";
 
 export type DatabaseConnectionState =
   | "disconnected"
@@ -22,6 +25,160 @@ const CONNECTION_STATES: Record<number, DatabaseConnectionState> = {
   2: "connecting",
   3: "disconnecting",
 };
+
+type DatabaseLifecycleEvent =
+  | "connected"
+  | "disconnected"
+  | "disconnecting"
+  | "reconnected"
+  | "close"
+  | "error";
+
+type LifecycleEventConnection = Pick<Connection, "on" | "readyState">;
+type LifecycleLogger = Pick<typeof logger, "error" | "info" | "warn">;
+
+export interface DatabaseLifecycleMetadata {
+  runtimeInstanceId: string;
+  pid: number;
+  processStartedAt: string;
+  dbNameConfigured: boolean;
+}
+
+interface DatabaseLifecycleState {
+  listenersRegistered: boolean;
+  metadata: DatabaseLifecycleMetadata;
+}
+
+interface RegisterDatabaseLifecycleLoggingOptions {
+  connection?: LifecycleEventConnection;
+  log?: LifecycleLogger;
+  metadata?: Partial<DatabaseLifecycleMetadata>;
+}
+
+const DEFAULT_DB_NAME_CONFIGURED = false;
+
+const databaseLifecycleState: DatabaseLifecycleState = {
+  listenersRegistered: false,
+  metadata: {
+    runtimeInstanceId: randomUUID(),
+    pid: process.pid,
+    processStartedAt: new Date().toISOString(),
+    dbNameConfigured: DEFAULT_DB_NAME_CONFIGURED,
+  },
+};
+
+function normalizeLifecycleMetadata(
+  metadata: Partial<DatabaseLifecycleMetadata> = {},
+): DatabaseLifecycleMetadata {
+  return {
+    runtimeInstanceId:
+      typeof metadata.runtimeInstanceId === "string" &&
+      metadata.runtimeInstanceId.length > 0
+        ? metadata.runtimeInstanceId
+        : databaseLifecycleState.metadata.runtimeInstanceId,
+    pid:
+      typeof metadata.pid === "number" && Number.isInteger(metadata.pid)
+        ? metadata.pid
+        : databaseLifecycleState.metadata.pid,
+    processStartedAt:
+      typeof metadata.processStartedAt === "string" &&
+      metadata.processStartedAt.length > 0
+        ? metadata.processStartedAt
+        : databaseLifecycleState.metadata.processStartedAt,
+    dbNameConfigured:
+      typeof metadata.dbNameConfigured === "boolean"
+        ? metadata.dbNameConfigured
+        : databaseLifecycleState.metadata.dbNameConfigured,
+  };
+}
+
+function getConnectionState(
+  connection: Pick<Connection, "readyState">,
+): DatabaseConnectionState {
+  return CONNECTION_STATES[connection.readyState] ?? "unknown";
+}
+
+function logDatabaseLifecycleEvent(
+  event: DatabaseLifecycleEvent,
+  connection: Pick<Connection, "readyState">,
+  log: LifecycleLogger,
+  metadata: DatabaseLifecycleMetadata,
+  error?: unknown,
+): void {
+  const payload: Record<string, unknown> = {
+    event,
+    readyState: getConnectionState(connection),
+    ...metadata,
+  };
+
+  if (error !== undefined) {
+    payload.errorName = error instanceof Error ? error.name : "UnknownError";
+    log.error("MongoDB connection lifecycle event", payload);
+    return;
+  }
+
+  if (event === "disconnected" || event === "disconnecting") {
+    log.warn("MongoDB connection lifecycle event", payload);
+    return;
+  }
+
+  log.info("MongoDB connection lifecycle event", payload);
+}
+
+export function registerDatabaseConnectionLifecycleLogging(
+  options: RegisterDatabaseLifecycleLoggingOptions = {},
+): void {
+  if (databaseLifecycleState.listenersRegistered) {
+    return;
+  }
+
+  const connection = options.connection ?? mongoose.connection;
+  const log = options.log ?? logger;
+  databaseLifecycleState.metadata = normalizeLifecycleMetadata(
+    options.metadata,
+  );
+
+  const events: DatabaseLifecycleEvent[] = [
+    "connected",
+    "disconnected",
+    "disconnecting",
+    "reconnected",
+    "close",
+  ];
+
+  for (const event of events) {
+    connection.on(event, () => {
+      logDatabaseLifecycleEvent(
+        event,
+        connection,
+        log,
+        databaseLifecycleState.metadata,
+      );
+    });
+  }
+
+  connection.on("error", (error: unknown) => {
+    logDatabaseLifecycleEvent(
+      "error",
+      connection,
+      log,
+      databaseLifecycleState.metadata,
+      error,
+    );
+  });
+
+  databaseLifecycleState.listenersRegistered = true;
+}
+
+export function _resetDatabaseConnectionLifecycleForTests(): void {
+  databaseLifecycleState.listenersRegistered = false;
+  databaseLifecycleState.metadata = {
+    runtimeInstanceId: randomUUID(),
+    pid: process.pid,
+    processStartedAt: new Date().toISOString(),
+    dbNameConfigured: DEFAULT_DB_NAME_CONFIGURED,
+  };
+}
 
 export type TransactionConnection = Pick<
   Connection,
@@ -52,6 +209,50 @@ export function getDatabaseConnectionState(): DatabaseConnectionState {
   return CONNECTION_STATES[mongoose.connection.readyState] ?? "unknown";
 }
 
+type InternalMongooseConnection = {
+  _readyState?: number;
+  db?: {
+    admin(): {
+      command(doc: Record<string, unknown>): Promise<unknown>;
+    };
+  };
+};
+
+/**
+ * Confirms the observable Mongoose connection state without creating a new
+ * connection or pool.
+ *
+ * Mongoose 9's `readyState` getter can report `disconnected` after a missed
+ * heartbeat window (for example when a serverless instance is frozen/thawed),
+ * even while the underlying client is still internally connected. In that
+ * specific case we issue a read-only `ping` on the existing client. A
+ * successful ping means the connection is usable; a failed ping keeps the
+ * reported disconnected state. This does not create duplicate connections.
+ */
+export async function getConfirmedDatabaseConnectionState(): Promise<DatabaseConnectionState> {
+  const reported = getDatabaseConnectionState();
+  if (reported !== "disconnected") {
+    return reported;
+  }
+
+  const connection = mongoose.connection as unknown as InternalMongooseConnection & {
+    _lastHeartbeatAt?: number | null;
+  };
+  if (connection._readyState !== 1 || !connection.db) {
+    return reported;
+  }
+
+  try {
+    await connection.db.admin().command({ ping: 1 });
+    // Refresh internal heartbeat marker so Mongoose's stale-heartbeat getter
+    // does not keep reporting disconnected after a successful liveness check.
+    connection._lastHeartbeatAt = Date.now();
+    return "connected";
+  } catch {
+    return reported;
+  }
+}
+
 /**
  * Read-only topology probe used by readiness checks. Multi-document
  * transactions require a replica set whose primary is writable; a standalone
@@ -60,7 +261,8 @@ export function getDatabaseConnectionState(): DatabaseConnectionState {
  * callers. Failures degrade to `unknown` rather than throwing.
  */
 export async function getDatabaseTopology(): Promise<DatabaseTopologyReadiness> {
-  if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+  const connectionState = await getConfirmedDatabaseConnectionState();
+  if (connectionState !== "connected" || !mongoose.connection.db) {
     return { topology: "unknown", writablePrimary: false };
   }
   try {
@@ -100,6 +302,13 @@ export async function connectDatabase(
   uri: string,
   options: ConnectDatabaseOptions = {},
 ): Promise<void> {
+  registerDatabaseConnectionLifecycleLogging({
+    metadata: {
+      dbNameConfigured:
+        typeof options.dbName === "string" && options.dbName.length > 0,
+    },
+  });
+
   try {
     await mongoose.connect(uri, {
       serverSelectionTimeoutMS: 10_000,

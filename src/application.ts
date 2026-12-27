@@ -712,22 +712,20 @@ export function createApp(options: CreateAppOptions = {}): Express {
     }),
   );
   app.use(
-    "/api/v1/operators/me",
-    createOperatorSchedulingRouter({
-      authService,
-      config,
-      schedulingService,
-    }),
-  );
-  // Mounted before the verified-only operator routers: Express runs a mounted
-  // router's `use` middleware for every request under its prefix, so a pending
-  // operator must reach this application-document route first.
-  app.use(
     "/api/v1/operators/me/verification-documents",
     createOperatorVerificationDocumentsRouter({
       authService,
       config,
       documentService: verificationDocumentService,
+    }),
+  );
+  app.use(
+    "/api/v1/operators/me",
+    createOperatorSchedulingRouter({
+      authService,
+      config,
+      schedulingService,
+      requireVerifiedOperator,
     }),
   );
   app.use(

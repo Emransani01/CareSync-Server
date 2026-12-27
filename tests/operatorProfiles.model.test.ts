@@ -102,6 +102,7 @@ describe("OperatorProfile model registration and conventions", () => {
       "_id",
       "createdAt",
       "updatedAt",
+      "bookingEligibilityVersion",
     ].sort();
 
     expect(Object.keys(OperatorProfile.schema.paths).sort()).toEqual(

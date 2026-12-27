@@ -384,6 +384,80 @@ async function createRuleAndSlot(
 }
 
 describe("appointment Mongoose integration (replica set)", () => {
+  it.each([
+    {
+      name: "expired directory approval",
+      reviewStatus: "approved" as const,
+      expiresAt: new Date(NOW.getTime() - 1_000),
+    },
+    {
+      name: "rejected directory approval",
+      reviewStatus: "rejected" as const,
+      expiresAt: new Date(NOW.getTime() + 24 * 60 * 60 * 1_000),
+    },
+  ])(
+    "rejects booking inside the transaction for $name",
+    async ({ reviewStatus, expiresAt }) => {
+      const base = await seedBase();
+      const operator = await createOperator(base);
+      const patient = await createPatient();
+
+      const { slotId } = await createRuleAndSlot(
+        operator.userId.toHexString(),
+        base,
+      );
+
+      await OperatorProfile.collection.updateOne(
+        { userId: operator.userId },
+        {
+          $set: {
+            directoryRecordType: "real",
+            directoryReviewStatus: reviewStatus,
+            directoryApprovalExpiresAt: expiresAt,
+          },
+        },
+      );
+
+      const profileBefore = await OperatorProfile.findOne({
+        userId: operator.userId,
+      }).lean();
+
+      const result =
+        await services.appointmentRepository.createAppointment({
+          patientId: patient.userId.toHexString(),
+          slotId,
+          paymentMethod: "pay_at_clinic",
+          now: NOW,
+          audit: {
+            actorType: "user",
+            actorId: patient.userId.toHexString(),
+            actorRole: "patient",
+            action: "appointment.created",
+            entityType: "Appointment",
+            redactedSummary: "Synthetic booking regression test",
+          },
+          holdExpiredAudit: {
+            actorType: "system",
+            action: "appointment.hold_expired",
+            entityType: "Appointment",
+            redactedSummary: "Synthetic hold expiry",
+          },
+        });
+
+      expect(result).toEqual({ status: "slot-unavailable" });
+      expect(await Appointment.countDocuments({}).exec()).toBe(0);
+      expect((await Slot.findById(slotId).exec())?.status).toBe("available");
+
+      const profileAfter = await OperatorProfile.findOne({
+        userId: operator.userId,
+      }).lean();
+
+      expect(profileAfter?.bookingEligibilityVersion).toBe(
+        profileBefore?.bookingEligibilityVersion,
+      );
+    },
+  );
+
   it("runs the HTTP online booking and lifecycle flow with transactional persistence", async () => {
     const base = await seedBase();
     const operator = await createOperator(base);

@@ -19,6 +19,10 @@ export interface SchedulingProfileRecord {
   departmentId: string;
   clinicIds: string[];
   verificationStatus: "pending" | "verified" | "rejected";
+  /** Test-fixture mirror of directory approval fields used by booking eligibility. */
+  directoryRecordType?: "demo" | "real";
+  directoryReviewStatus?: "not_required" | "pending" | "approved" | "rejected";
+  directoryApprovalExpiresAt?: Date;
 }
 
 export interface SchedulingOperatorContext {

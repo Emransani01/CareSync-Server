@@ -110,6 +110,19 @@ export class InMemorySchedulingRepository implements SchedulingRepository {
       departmentId: profile.departmentId,
       clinicIds: [...profile.clinicIds],
       verificationStatus: profile.verificationStatus,
+      ...(profile.directoryRecordType !== undefined
+        ? { directoryRecordType: profile.directoryRecordType }
+        : {}),
+      ...(profile.directoryReviewStatus !== undefined
+        ? { directoryReviewStatus: profile.directoryReviewStatus }
+        : {}),
+      ...(profile.directoryApprovalExpiresAt !== undefined
+        ? {
+            directoryApprovalExpiresAt: new Date(
+              profile.directoryApprovalExpiresAt,
+            ),
+          }
+        : {}),
     };
     this.profiles.set(record.userId, record);
     return { ...record, clinicIds: [...record.clinicIds] };

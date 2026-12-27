@@ -169,14 +169,26 @@ export class AppointmentService {
     };
   }
 
-  private assertBookingEligible(context: AppointmentBookingContext): void {
+  private assertBookingEligible(
+    context: AppointmentBookingContext,
+    now: Date,
+  ): void {
     const { slot, operatorAccount, operatorProfile, clinic } = context;
+    // Matches public discovery and getPublicProfile: real directory records
+    // require an unexpired admin approval, while demo records are unaffected.
+    const directoryApprovalValid =
+      operatorProfile !== null &&
+      (operatorProfile.directoryRecordType !== "real" ||
+        (operatorProfile.directoryReviewStatus === "approved" &&
+          operatorProfile.directoryApprovalExpiresAt !== undefined &&
+          operatorProfile.directoryApprovalExpiresAt.getTime() > now.getTime()));
     const eligible =
       operatorAccount !== null &&
       operatorAccount.role === "operator" &&
       operatorAccount.status === "active" &&
       operatorProfile !== null &&
       operatorProfile.verificationStatus === "verified" &&
+      directoryApprovalValid &&
       operatorProfile.clinicIds.includes(slot.clinicId) &&
       clinic !== null &&
       clinic.verificationStatus === "verified";
@@ -245,8 +257,8 @@ export class AppointmentService {
     if (!preContext) {
       throw slotNotFound();
     }
-    this.assertBookingEligible(preContext);
     const preNow = this.now();
+    this.assertBookingEligible(preContext, preNow);
     // With an idempotency key the repository resolves replay/conflict before
     // slot availability checks so a retry of a successful booking still
     // returns the original appointment.
@@ -760,7 +772,7 @@ export class AppointmentService {
     if (!targetContext) {
       throw slotNotFound();
     }
-    this.assertBookingEligible(targetContext);
+    this.assertBookingEligible(targetContext, preNow);
     if (!hasIdempotencyKey) {
       this.assertSlotLooksAvailable(targetContext, preNow);
     }

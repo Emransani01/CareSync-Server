@@ -186,6 +186,16 @@ export class InMemoryAppointmentRepository implements AppointmentRepository {
             departmentId: operatorProfile.departmentId,
             clinicIds: [...operatorProfile.clinicIds],
             verificationStatus: operatorProfile.verificationStatus,
+            directoryRecordType: operatorProfile.directoryRecordType ?? "demo",
+            directoryReviewStatus:
+              operatorProfile.directoryReviewStatus ?? "not_required",
+            ...(operatorProfile.directoryApprovalExpiresAt !== undefined
+              ? {
+                  directoryApprovalExpiresAt: new Date(
+                    operatorProfile.directoryApprovalExpiresAt,
+                  ),
+                }
+              : {}),
           }
         : null,
       clinic: clinic

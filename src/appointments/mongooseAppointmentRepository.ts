@@ -255,6 +255,9 @@ export function createMongooseAppointmentRepository(): AppointmentRepository {
             departmentId: 1,
             clinicIds: 1,
             verificationStatus: 1,
+            directoryRecordType: 1,
+            directoryReviewStatus: 1,
+            directoryApprovalExpiresAt: 1,
           })
           .lean()
           .exec(),
@@ -293,6 +296,19 @@ export function createMongooseAppointmentRepository(): AppointmentRepository {
                 id.toString(),
               ),
               verificationStatus: operatorProfile.verificationStatus,
+              directoryRecordType:
+                operatorProfile.directoryRecordType === "real"
+                  ? "real"
+                  : "demo",
+              directoryReviewStatus:
+                operatorProfile.directoryReviewStatus ?? "not_required",
+              ...(operatorProfile.directoryApprovalExpiresAt !== undefined
+                ? {
+                    directoryApprovalExpiresAt: new Date(
+                      operatorProfile.directoryApprovalExpiresAt,
+                    ),
+                  }
+                : {}),
             }
           : null,
         clinic: clinic
@@ -380,6 +396,35 @@ export function createMongooseAppointmentRepository(): AppointmentRepository {
           }
           if (slot.startsAt.getTime() <= command.now.getTime()) {
             return { status: "slot-in-past" };
+          }
+
+          // Revalidate and write to the operator profile inside this transaction.
+          const eligibleProfile = await OperatorProfile.findOneAndUpdate(
+            {
+              userId: slot.operatorId,
+              verificationStatus: "verified",
+              clinicIds: slot.clinicId,
+              $or: [
+                { directoryRecordType: { $ne: "real" } },
+                {
+                  directoryRecordType: "real",
+                  directoryReviewStatus: "approved",
+                  directoryApprovalExpiresAt: { $gt: command.now },
+                },
+              ],
+            },
+            {
+              $inc: { bookingEligibilityVersion: 1 },
+            },
+            {
+              returnDocument: "after",
+              runValidators: true,
+              session,
+            },
+          ).exec();
+
+          if (!eligibleProfile) {
+            return { status: "slot-unavailable" };
           }
 
           const online = command.holdExpiresAt !== undefined;
