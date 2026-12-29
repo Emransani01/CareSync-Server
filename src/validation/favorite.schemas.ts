@@ -22,20 +22,20 @@ export const favoriteListQuerySchema = z
   .object({
     page: favoritePageSchema,
     limit: favoriteLimitSchema,
-    targetType: z.enum(["operator", "clinic"]).optional(),
+    targetType: z.enum(["operator", "clinic", "doctor"]).optional(),
   })
   .strict();
 
 export const favoriteCreateSchema = z
   .object({
-    targetType: z.enum(["operator", "clinic"]),
+    targetType: z.enum(["operator", "clinic", "doctor"]),
     targetId: objectIdSchema,
   })
   .strict();
 
 export const favoriteTargetParamsSchema = z
   .object({
-    targetType: z.enum(["operator", "clinic"]),
+    targetType: z.enum(["operator", "clinic", "doctor"]),
     targetId: objectIdSchema,
   })
   .strict();

@@ -163,7 +163,7 @@ export const REVIEW_STATUSES = [
 ] as const;
 export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
 
-export const FAVORITE_TARGET_TYPES = ["operator", "clinic"] as const;
+export const FAVORITE_TARGET_TYPES = ["operator", "clinic", "doctor"] as const;
 export type FavoriteTargetType = (typeof FAVORITE_TARGET_TYPES)[number];
 
 export const NOTIFICATION_TYPES = [
