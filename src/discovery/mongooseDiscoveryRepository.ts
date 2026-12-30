@@ -814,5 +814,131 @@ export function createMongooseDiscoveryRepository(
         .exec()) as unknown as DepartmentLeanRow | null;
       return row ? toDepartmentRecord(row) : null;
     },
+
+    async findDoctorById(id: string) {
+      if (!isObjectIdHex(id)) {
+        return null;
+      }
+
+      const now = new Date();
+
+      const user = (await User.findOne({
+        _id: toObjectId(id),
+        status: "active",
+      })
+        .select({ name: 1, avatarUrl: 1, createdAt: 1 })
+        .lean()
+        .exec()) as unknown as {
+          _id: Types.ObjectId;
+          name: string;
+          avatarUrl?: string;
+          createdAt: Date;
+        } | null;
+
+      if (!user) {
+        return null;
+      }
+
+      const profile = (await OperatorProfile.findOne({
+        userId: user._id,
+        verificationStatus: "verified",
+        $or: [
+          {
+            directoryRecordType: "demo",
+            directoryReviewStatus: "not_required",
+          },
+          {
+            directoryRecordType: "real",
+            directoryReviewStatus: "approved",
+            directoryApprovalExpiresAt: { $gt: now },
+          },
+        ],
+      })
+        .select({
+          userId: 1,
+          name: 1,
+          avatarUrl: 1,
+          professionalTitle: 1,
+          qualifications: 1,
+          experienceYears: 1,
+          directoryRecordType: 1,
+          directoryReviewStatus: 1,
+          department: 1,
+          clinicIds: 1,
+          specialties: 1,
+          availableFeeRange: 1,
+          verificationSubmittedAt: 1,
+          verifiedAt: 1,
+          verifiedBy: 1,
+          createdAt: 1,
+          bmdcEvidenceConfirmed: 1,
+        })
+        .lean()
+        .exec()) as unknown as {
+          userId: Types.ObjectId;
+          name: string;
+          avatarUrl?: string;
+          professionalTitle?: string;
+          qualifications: string[];
+          experienceYears?: number;
+          directoryRecordType: "demo" | "real";
+          directoryReviewStatus: "not_required" | "pending" | "approved" | "rejected";
+          department?: Types.ObjectId | null;
+          clinicIds: Types.ObjectId[];
+          specialties: Types.ObjectId[];
+          availableFeeRange?: { minPoisha: number; maxPoisha: number } | null;
+          verificationSubmittedAt?: Date;
+          verifiedAt?: Date;
+          verifiedBy?: Types.ObjectId;
+          createdAt: Date;
+          bmdcEvidenceConfirmed?: boolean;
+        } | null;
+
+      if (!profile) {
+        return null;
+      }
+
+      const departmentSummaries = await loadDepartmentSummaries(
+        profile.department ? [profile.department] : []
+      );
+
+      const clinicAssociations = await loadVerifiedClinicAssociations(
+        profile.clinicIds
+      );
+
+      const department = profile.department
+        ? (departmentSummaries.get(profile.department.toString()) ?? null)
+        : null;
+
+      const clinics: OperatorClinicAssociation[] = profile.clinicIds.map(
+        (clinicId: Types.ObjectId) => {
+          const result = clinicAssociations.get(clinicId.toString()) ?? null;
+          return result;
+        }
+      ).filter(Boolean) as OperatorClinicAssociation[];
+
+      return {
+        id: profile.userId.toString(),
+        name: profile.name,
+        avatarUrl: profile.avatarUrl,
+        professionalTitle: profile.professionalTitle,
+        qualifications: profile.qualifications,
+        experienceYears: profile.experienceYears,
+        directoryRecordType: profile.directoryRecordType,
+        directoryReviewStatus: profile.directoryReviewStatus,
+        department,
+        clinicIds: profile.clinicIds,
+        clinics,
+        specialties: departmentSummaries.size > 0
+          ? Array.from(departmentSummaries.values())
+          : [],
+        bmdcEvidenceConfirmed: profile.bmdcEvidenceConfirmed,
+        availableFeeRange: profile.availableFeeRange ?? null,
+        verificationSubmittedAt: profile.verificationSubmittedAt,
+        verifiedAt: profile.verifiedAt,
+        verifiedBy: profile.verifiedBy,
+        createdAt: profile.createdAt,
+      };
+    },
   };
 }

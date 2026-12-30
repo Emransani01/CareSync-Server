@@ -75,6 +75,23 @@ export interface DepartmentPublicRecord {
   icon?: string;
 }
 
+export interface DoctorPublicRecord {
+  id: string;
+  name: string;
+  avatarUrl?: string;
+  professionalTitle?: string;
+  qualifications: string[];
+  experienceYears?: number;
+  directoryRecordType: "demo" | "real";
+  department: PublicDepartmentSummary | null;
+  specialties: PublicDepartmentSummary[];
+  clinics: OperatorClinicAssociation[];
+  availableFeeRange: OperatorFeeRange | null;
+  /** Present only after authoritative BM&DC evidence was reviewed and approved. */
+  bmdcEvidenceConfirmed?: boolean;
+  createdAt: Date;
+}
+
 export interface ListOperatorsQuery {
   q?: string;
   departmentId?: string;
@@ -136,4 +153,6 @@ export interface DiscoveryRepository {
   ): Promise<PaginatedDiscoveryRecords<DepartmentPublicRecord>>;
   findDepartmentById(id: string): Promise<DepartmentPublicRecord | null>;
   findDepartmentBySlug(slug: string): Promise<DepartmentPublicRecord | null>;
+
+  findDoctorById(id: string): Promise<DoctorPublicRecord | null>;
 }

@@ -13,7 +13,7 @@ import type { FavoriteRepository } from "./favoriteRepository.js";
 
 export interface FavoriteServiceDependencies {
   repository: FavoriteRepository;
-  discoveryService: Pick<DiscoveryService, "getOperator" | "getClinic">;
+  discoveryService: Pick<DiscoveryService, "getOperator" | "getClinic" | "getDoctor">;
   now?: () => Date;
 }
 
@@ -42,7 +42,7 @@ export class FavoriteService {
   private readonly repository: FavoriteRepository;
   private readonly discoveryService: Pick<
     DiscoveryService,
-    "getOperator" | "getClinic"
+    "getOperator" | "getClinic" | "getDoctor"
   >;
   private readonly now: () => Date;
 
@@ -53,14 +53,16 @@ export class FavoriteService {
   }
 
   private async assertPublicTarget(
-    targetType: "operator" | "clinic",
+    targetType: "operator" | "clinic" | "doctor",
     targetId: string,
   ): Promise<void> {
     try {
       if (targetType === "operator") {
         await this.discoveryService.getOperator(targetId);
-      } else {
+      } else if (targetType === "clinic") {
         await this.discoveryService.getClinic(targetId);
+      } else {
+        await this.discoveryService.getDoctor(targetId);
       }
     } catch (error) {
       if (error instanceof Error && "statusCode" in error) {

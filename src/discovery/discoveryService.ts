@@ -32,6 +32,7 @@ import {
 import type {
   ClinicPublicRecord,
   DepartmentPublicRecord,
+  DoctorPublicRecord,
   DiscoveryRepository,
   OperatorPublicRecord,
 } from "./discoveryRepository.js";
@@ -201,6 +202,15 @@ export class DiscoveryService {
       throw notFound();
     }
     return toClinicDetailDto(record);
+  }
+
+  async getDoctor(rawIdentifier: unknown): Promise<PublicOperatorDetailDto> {
+    const id = parseWithZod(operatorIdParamSchema, rawIdentifier);
+    const record = await this.repository.findDoctorById(id);
+    if (!record) {
+      throw notFound();
+    }
+    return toOperatorDetailDto(record);
   }
 
   async listDepartments(
